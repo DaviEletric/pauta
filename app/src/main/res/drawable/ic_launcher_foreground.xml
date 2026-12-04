@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- folha -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:strokeColor="#37352F"
+        android:strokeWidth="3"
+        android:pathData="M34,28 L66,28 L76,38 L76,80 L34,80 Z" />
+    <path
+        android:fillColor="#37352F"
+        android:pathData="M66,28 L66,38 L76,38 Z" />
+    <!-- faixa de marca-texto -->
+    <path
+        android:fillColor="#FFE45C"
+        android:pathData="M40,47 L70,47 L70,55 L40,55 Z" />
+    <!-- linhas -->
+    <path
+        android:fillColor="#37352F"
+        android:pathData="M42,50 L68,50 L68,52 L42,52 Z M42,60 L68,60 L68,62 L42,62 Z M42,70 L60,70 L60,72 L42,72 Z" />
+</vector>
