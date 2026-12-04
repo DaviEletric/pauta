@@ -3,10 +3,14 @@ name: Compilar APK
 on:
   push:
     branches: [ main, master ]
+    paths-ignore:
+      - 'desktop/**'
+      - '.github/workflows/desktop.yml'
   workflow_dispatch:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   build:
@@ -20,8 +24,10 @@ jobs:
           java-version: 17
 
       - name: Preparar projeto
+        id: prep
         run: |
           if [ -f Pauta-projeto.zip ]; then
+            if unzip -l Pauta-projeto.zip | grep -q "pauta/desktop/"; then echo "desktop=1" >> "$GITHUB_OUTPUT"; fi
             unzip -o -q Pauta-projeto.zip -d /tmp/p
             cp -r /tmp/p/pauta/. .
             git rm -q Pauta-projeto.zip
@@ -36,6 +42,12 @@ jobs:
             git commit -q -m "Extrai o projeto e cria a chave de assinatura"
             git push
           fi
+
+      - name: Iniciar a compilação da versão de PC
+        if: steps.prep.outputs.desktop == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run desktop.yml --ref ${{ github.ref_name }}
 
       - uses: gradle/actions/setup-gradle@v4
         with:

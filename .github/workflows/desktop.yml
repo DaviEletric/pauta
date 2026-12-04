@@ -1,0 +1,50 @@
+name: Compilar PC (Windows)
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'desktop/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+
+      - name: Instalar dependências
+        run: npm install --no-audit --no-fund
+
+      - name: Versão
+        run: npm version 1.0.${{ github.run_number }} --no-git-tag-version --allow-same-version
+
+      - name: Compilar instalador e versão portátil
+        run: npm run dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pauta-PC
+          path: desktop/dist/*.exe
+
+      - name: Publicar na aba Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: pc-v${{ github.run_number }}
+          name: Pauta para PC v${{ github.run_number }}
+          body: |
+            Pauta para Windows.
+            - **Pauta-Instalador**: instala no computador e cria atalho na área de trabalho.
+            - **Pauta-Portatil**: abre direto, sem instalar.
+            Entre com a mesma conta do celular para ver as mesmas notas.
+          files: desktop/dist/*.exe
