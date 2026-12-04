@@ -389,6 +389,26 @@ fun SettingsScreen(vm: AppViewModel, outer: PaddingValues) {
                 modifier = Modifier.fillMaxWidth(), singleLine = true,
             )
             Spacer(Modifier.height(20.dp))
+            Text("Conta e nuvem", fontWeight = FontWeight.SemiBold)
+            val email = vm.userEmail
+            if (email != null) {
+                Text("Conectado como $email", fontSize = 14.sp)
+                Text(
+                    vm.syncStatus.ifBlank { "Sincronizado" },
+                    fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row {
+                    TextButton(onClick = { vm.syncNow() }) { Text("Sincronizar agora") }
+                    TextButton(onClick = { vm.signOut() }) { Text("Sair da conta") }
+                }
+            } else {
+                Text(
+                    "As notas estão só neste aparelho. Entre com e-mail e senha para guardar na nuvem e não perder nada.",
+                    fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton(onClick = { vm.openLogin() }) { Text("Entrar ou criar conta") }
+            }
+            Spacer(Modifier.height(20.dp))
             Text("Aparência", fontWeight = FontWeight.SemiBold)
             listOf("Seguir o sistema", "Claro", "Escuro").forEachIndexed { i, label ->
                 Row(

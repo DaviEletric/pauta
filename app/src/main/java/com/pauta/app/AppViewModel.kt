@@ -24,6 +24,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseNetworkException
+import com.google.firebase.FirebaseOptions
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.QuerySnapshot
+import org.json.JSONObject
 import java.text.Normalizer
 
 sealed interface Screen {
@@ -87,10 +96,221 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private var saveJob: Job? = null
 
+    // ---------- conta e nuvem (Firebase) ----------
+    private val firebaseReady: Boolean = runCatching {
+        if (FirebaseApp.getApps(app).isEmpty()) {
+            FirebaseApp.initializeApp(
+                app,
+                FirebaseOptions.Builder()
+                    .setApiKey("AIzaSyCQm3FvrgLyaBgX2dgUN9MFy2p3x4tLvzc")
+                    .setApplicationId("1:301839473324:android:9515e6072dfdc5d2089d09")
+                    .setProjectId("pauta-notas-db0d3")
+                    .setStorageBucket("pauta-notas-db0d3.firebasestorage.app")
+                    .setGcmSenderId("301839473324")
+                    .build(),
+            )
+        }
+    }.isSuccess
+    private val auth: FirebaseAuth? = if (firebaseReady) runCatching { FirebaseAuth.getInstance() }.getOrNull() else null
+    private val db: FirebaseFirestore? = if (firebaseReady) runCatching { FirebaseFirestore.getInstance() }.getOrNull() else null
+    var userEmail by mutableStateOf<String?>(null)
+        private set
+    var showLogin by mutableStateOf(false)
+        private set
+    var syncStatus by mutableStateOf("")
+        private set
+    private var listener: ListenerRegistration? = null
+    private var firstSnapshotDone = false
+    private val pushed = HashMap<String, Long>()
+    private val pendingDeletes = HashSet<String>()
+
     init {
         store.load().forEach { pages[it.id] = it }
         prefs.getString("recents", "")!!.split(',').filter { it.isNotBlank() }.forEach { recents.add(it) }
         if (pages.isEmpty()) createWelcome()
+        prefs.getString("pendingDeletes", "")!!.split(',').filter { it.isNotBlank() }.forEach { pendingDeletes.add(it) }
+        val user = auth?.currentUser
+        if (user != null) {
+            userEmail = user.email
+            startSync(user.uid)
+        } else {
+            showLogin = auth != null && !prefs.getBoolean("skipLogin", false)
+        }
+    }
+
+    // ================= conta =================
+
+    private fun authError(e: Exception?): String {
+        if (e is FirebaseNetworkException) return "Sem internet. Conecte-se e tente de novo."
+        val code = (e as? FirebaseAuthException)?.errorCode ?: ""
+        return when (code) {
+            "ERROR_INVALID_EMAIL" -> "E-mail inválido."
+            "ERROR_WRONG_PASSWORD", "ERROR_INVALID_CREDENTIAL", "ERROR_USER_NOT_FOUND" -> "E-mail ou senha incorretos."
+            "ERROR_EMAIL_ALREADY_IN_USE" -> "Já existe uma conta com este e-mail. Use \"Entrar\"."
+            "ERROR_WEAK_PASSWORD" -> "Senha fraca: use pelo menos 6 caracteres."
+            "ERROR_TOO_MANY_REQUESTS" -> "Muitas tentativas. Espere alguns minutos."
+            "ERROR_USER_DISABLED" -> "Esta conta foi desativada."
+            else -> e?.localizedMessage ?: "Não foi possível concluir."
+        }
+    }
+
+    fun signIn(email: String, password: String, onResult: (String?) -> Unit) {
+        val a = auth ?: return onResult("Firebase indisponível neste aparelho.")
+        if (email.isBlank() || password.isBlank()) return onResult("Preencha e-mail e senha.")
+        a.signInWithEmailAndPassword(email.trim(), password).addOnCompleteListener { t ->
+            if (t.isSuccessful) {
+                onLoggedIn(); onResult(null)
+            } else onResult(authError(t.exception))
+        }
+    }
+
+    fun signUp(email: String, password: String, onResult: (String?) -> Unit) {
+        val a = auth ?: return onResult("Firebase indisponível neste aparelho.")
+        if (email.isBlank() || password.isBlank()) return onResult("Preencha e-mail e senha.")
+        a.createUserWithEmailAndPassword(email.trim(), password).addOnCompleteListener { t ->
+            if (t.isSuccessful) {
+                onLoggedIn(); onResult(null)
+            } else onResult(authError(t.exception))
+        }
+    }
+
+    fun resetPassword(email: String, onResult: (String?) -> Unit) {
+        val a = auth ?: return onResult("Firebase indisponível neste aparelho.")
+        if (email.isBlank()) return onResult("Digite o seu e-mail primeiro.")
+        a.sendPasswordResetEmail(email.trim()).addOnCompleteListener { t ->
+            onResult(if (t.isSuccessful) "Enviamos um link para redefinir a senha em ${email.trim()}." else authError(t.exception))
+        }
+    }
+
+    private fun onLoggedIn() {
+        val u = auth?.currentUser ?: return
+        userEmail = u.email
+        showLogin = false
+        prefs.edit().putBoolean("skipLogin", false).apply()
+        startSync(u.uid)
+    }
+
+    fun skipLogin() {
+        showLogin = false
+        prefs.edit().putBoolean("skipLogin", true).apply()
+    }
+
+    fun openLogin() {
+        showLogin = true
+    }
+
+    fun signOut() {
+        pushChanges()
+        listener?.remove()
+        listener = null
+        auth?.signOut()
+        userEmail = null
+        firstSnapshotDone = false
+        pushed.clear()
+        syncStatus = ""
+        showLogin = true
+    }
+
+    // ================= sincronização =================
+
+    private fun pagesCol(uid: String) = db!!.collection("users").document(uid).collection("pages")
+
+    private fun startSync(uid: String) {
+        if (db == null) return
+        listener?.remove()
+        firstSnapshotDone = false
+        syncStatus = "Sincronizando…"
+        listener = pagesCol(uid).addSnapshotListener { snap, err ->
+            if (err != null) {
+                syncStatus = "Erro ao sincronizar: ${err.localizedMessage ?: "desconhecido"}"
+                return@addSnapshotListener
+            }
+            if (snap == null) return@addSnapshotListener
+            applyRemote(snap)
+            firstSnapshotDone = true
+            pushChanges()
+            if (!snap.metadata.hasPendingWrites()) {
+                syncStatus = if (snap.metadata.isFromCache) "Sem internet — salvo no aparelho" else "Sincronizado"
+            }
+        }
+    }
+
+    private fun applyRemote(snap: QuerySnapshot) {
+        var changed = false
+        val hadRemote = snap.documents.isNotEmpty()
+        for (doc in snap.documents) {
+            val upd = doc.getLong("updatedAt") ?: 0L
+            val deleted = doc.getBoolean("deleted") == true
+            pushed[doc.id] = maxOf(pushed[doc.id] ?: 0L, upd)
+            val local = pages[doc.id]
+            if (deleted) {
+                if (local != null && local.updatedAt <= upd) {
+                    pages.remove(doc.id); changed = true
+                }
+                continue
+            }
+            if (local == null || upd > local.updatedAt) {
+                val json = doc.getString("data") ?: continue
+                val p = runCatching { store.pageFrom(JSONObject(json)) }.getOrNull() ?: continue
+                pages[p.id] = p
+                changed = true
+            }
+        }
+        // primeiro login num aparelho novo: descarta a página de boas-vindas que nunca foi mexida
+        if (!firstSnapshotDone && hadRemote) {
+            val wid = prefs.getString("welcomeId", null)
+            val w = if (wid != null) pages[wid] else null
+            if (wid != null && w != null && w.updatedAt == w.createdAt && snap.documents.none { it.id == wid }) {
+                pages.remove(wid); changed = true
+            }
+        }
+        if (changed) {
+            val snapshot = pages.values.toList()
+            viewModelScope.launch(Dispatchers.IO) { runCatching { store.save(snapshot) } }
+        }
+    }
+
+    /** Envia para a nuvem as páginas alteradas desde o último envio. */
+    private fun pushChanges() {
+        val uid = auth?.currentUser?.uid ?: return
+        val firestore = db ?: return
+        if (!firstSnapshotDone) return
+        val col = pagesCol(uid)
+        var batch = firestore.batch()
+        var count = 0
+        var total = 0
+        fun flush() {
+            if (count == 0) return
+            syncStatus = "Enviando…"
+            batch.commit()
+                .addOnSuccessListener { syncStatus = "Sincronizado" }
+                .addOnFailureListener { syncStatus = "Sem internet — será enviado depois" }
+            batch = firestore.batch()
+            count = 0
+        }
+        for (p in pages.values.toList()) {
+            if ((pushed[p.id] ?: -1L) >= p.updatedAt) continue
+            batch.set(
+                col.document(p.id),
+                mapOf("data" to store.pageTo(p).toString(), "updatedAt" to p.updatedAt, "deleted" to false),
+            )
+            pushed[p.id] = p.updatedAt
+            count++; total++
+            if (count >= 400) flush()
+        }
+        for (id in pendingDeletes.toList()) {
+            batch.set(col.document(id), mapOf("data" to "", "updatedAt" to System.currentTimeMillis(), "deleted" to true))
+            count++; total++
+            if (count >= 400) flush()
+        }
+        pendingDeletes.clear()
+        prefs.edit().putString("pendingDeletes", "").apply()
+        flush()
+    }
+
+    fun syncNow() {
+        pushChanges()
+        if (auth?.currentUser != null && syncStatus.isBlank()) syncStatus = "Sincronizado"
     }
 
     // ================= navegação =================
@@ -158,6 +378,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         saveJob?.cancel()
         saveJob = viewModelScope.launch {
             delay(400)
+            pushChanges()
             val snapshot = pages.values.toList()
             withContext(Dispatchers.IO) { store.save(snapshot) }
         }
@@ -165,6 +386,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun saveNow() {
         saveJob?.cancel()
+        pushChanges()
         val snapshot = pages.values.toList()
         runCatching { store.save(snapshot) }
     }
@@ -253,6 +475,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteForever(id: String) {
         val ids = subtree(id).toSet()
         ids.forEach { pages.remove(it) }
+        pendingDeletes.addAll(ids)
+        prefs.edit().putString("pendingDeletes", pendingDeletes.joinToString(",")).apply()
         // remove links que apontavam para as páginas apagadas
         pages.values.toList().forEach { p ->
             if (p.blocks.any { it.type == BlockType.PAGE && it.pageId in ids }) {
@@ -656,6 +880,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             ),
         )
         pages[welcome.id] = welcome
+        prefs.edit().putString("welcomeId", welcome.id).apply()
         scheduleSave()
     }
 }

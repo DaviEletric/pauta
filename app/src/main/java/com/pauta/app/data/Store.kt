@@ -40,7 +40,7 @@ class Store(private val file: File) {
         return arr.toString(2)
     }
 
-    private fun pageTo(p: Page): JSONObject = JSONObject().apply {
+    fun pageTo(p: Page): JSONObject = JSONObject().apply {
         put("id", p.id)
         put("parentId", p.parentId ?: JSONObject.NULL)
         put("title", p.title)
@@ -77,7 +77,7 @@ class Store(private val file: File) {
         put("marks", marks)
     }
 
-    private fun pageFrom(o: JSONObject): Page {
+    fun pageFrom(o: JSONObject): Page {
         val arr = o.optJSONArray("blocks") ?: JSONArray()
         val blocks = (0 until arr.length()).map { blockFrom(arr.getJSONObject(it)) }
         return Page(

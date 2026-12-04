@@ -51,6 +51,10 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun AppRoot(vm: AppViewModel) {
+    if (vm.showLogin) {
+        com.pauta.app.ui.LoginScreen(vm)
+        return
+    }
     val screen = vm.screen
     BackHandler(enabled = vm.markerMode || screen !is Screen.Home) {
         if (!vm.back()) vm.tab(Screen.Home)
