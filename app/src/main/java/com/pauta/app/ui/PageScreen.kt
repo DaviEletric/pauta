@@ -47,6 +47,7 @@ import com.pauta.app.SlashOption
 import com.pauta.app.model.Block
 import com.pauta.app.model.BlockType
 import com.pauta.app.model.MarkType
+import com.pauta.app.model.displayIcon
 import com.pauta.app.normalizeSearch
 import kotlinx.coroutines.launch
 
@@ -79,6 +80,7 @@ fun iconFor(type: BlockType): ImageVector = when (type) {
     BlockType.QUOTE -> Icons.Filled.FormatQuote
     BlockType.CALLOUT -> Icons.Filled.Lightbulb
     BlockType.CODE -> Icons.Filled.Code
+    BlockType.MATH -> Icons.Filled.Functions
     BlockType.DIVIDER -> Icons.Filled.HorizontalRule
     BlockType.PAGE -> Icons.Filled.Description
 }
@@ -264,7 +266,7 @@ fun PageScreen(vm: AppViewModel, pageId: String) {
                             fontSize = 12.sp, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            (page.icon.let { if (it.isNotEmpty()) "$it " else "" }) + pageTitle(page),
+                            (displayIcon(page.icon, "").let { if (it.isNotEmpty()) "$it " else "" }) + pageTitle(page),
                             fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -485,14 +487,14 @@ private fun PageHeader(
                 Modifier
                     .fillMaxWidth()
                     .height(140.dp)
-                    .background(COVERS[page.cover % COVERS.size])
+                    .background(parseHex(page.coverUrl)?.let { SolidColor(it) } ?: COVERS[page.cover % COVERS.size])
                     .clickable(enabled = !marker, onClick = onCover),
             )
         }
         Column(Modifier.padding(horizontal = 16.dp)) {
             if (page.icon.isNotEmpty()) {
                 Text(
-                    page.icon, fontSize = 52.sp,
+                    displayIcon(page.icon), fontSize = 52.sp,
                     modifier = Modifier
                         .offset(y = if (page.cover >= 0) (-30).dp else 12.dp)
                         .clip(RoundedCornerShape(8.dp))

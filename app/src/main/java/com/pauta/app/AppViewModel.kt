@@ -17,6 +17,7 @@ import com.pauta.app.model.Mark
 import com.pauta.app.model.MarkType
 import com.pauta.app.model.Marks
 import com.pauta.app.model.Page
+import com.pauta.app.model.displayIcon
 import com.pauta.app.model.newId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -825,7 +826,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun toMarkdown(pageId: String): String {
         val p = pages[pageId] ?: return ""
         val sb = StringBuilder()
-        sb.append("# ").append(p.icon.let { if (it.isNotEmpty()) "$it " else "" }).append(p.title.ifBlank { "Sem título" }).append("\n\n")
+        sb.append("# ").append(displayIcon(p.icon, "").let { if (it.isNotEmpty()) "$it " else "" }).append(p.title.ifBlank { "Sem título" }).append("\n\n")
         var n = 0
         for (b in p.blocks) {
             val pad = "  ".repeat(b.indent)
@@ -842,6 +843,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 BlockType.QUOTE -> "> ${b.text}"
                 BlockType.CALLOUT -> "> ${b.emoji} ${b.text}"
                 BlockType.CODE -> "```\n${b.text}\n```"
+                BlockType.MATH -> "$$\n${b.text}\n$$"
                 BlockType.DIVIDER -> "---"
                 BlockType.PAGE -> "📄 " + (pages[b.pageId]?.title?.ifBlank { "Sem título" } ?: "Página")
             }

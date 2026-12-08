@@ -46,6 +46,8 @@ class Store(private val file: File) {
         put("title", p.title)
         put("icon", p.icon)
         put("cover", p.cover)
+        put("coverUrl", p.coverUrl ?: "")
+        put("coverY", p.coverY)
         put("font", p.font)
         put("favorite", p.favorite)
         put("trashed", p.trashed)
@@ -65,6 +67,8 @@ class Store(private val file: File) {
         put("indent", b.indent)
         put("pageId", b.pageId ?: JSONObject.NULL)
         put("emoji", b.emoji)
+        put("bg", b.bg ?: "")
+        put("color", b.color ?: "")
         val marks = JSONArray()
         b.marks.forEach { m ->
             marks.put(JSONObject().apply {
@@ -72,6 +76,8 @@ class Store(private val file: File) {
                 put("s", m.start)
                 put("e", m.end)
                 put("c", m.color)
+                if (m.hex != null) put("h", m.hex)
+                if (m.value != null) put("v", m.value)
             })
         }
         put("marks", marks)
@@ -86,6 +92,8 @@ class Store(private val file: File) {
             title = o.optString("title"),
             icon = o.optString("icon"),
             cover = o.optInt("cover", -1),
+            coverUrl = o.optString("coverUrl", "").ifEmpty { null },
+            coverY = o.optInt("coverY", 50),
             font = o.optInt("font", 0),
             favorite = o.optBoolean("favorite"),
             trashed = o.optBoolean("trashed"),
@@ -100,7 +108,13 @@ class Store(private val file: File) {
         val marks = (0 until arr.length()).mapNotNull {
             val m = arr.getJSONObject(it)
             val type = runCatching { MarkType.valueOf(m.getString("t")) }.getOrNull()
-            type?.let { t -> Mark(t, m.optInt("s"), m.optInt("e"), m.optInt("c")) }
+            type?.let { t ->
+                Mark(
+                    t, m.optInt("s"), m.optInt("e"), m.optInt("c"),
+                    hex = if (m.has("h") && !m.isNull("h")) m.optString("h") else null,
+                    value = if (m.has("v") && !m.isNull("v")) m.optString("v") else null,
+                )
+            }
         }
         val text = o.optString("text")
         return Block(
@@ -112,7 +126,9 @@ class Store(private val file: File) {
             collapsed = o.optBoolean("collapsed"),
             indent = o.optInt("indent"),
             pageId = if (o.isNull("pageId")) null else o.optString("pageId"),
-            emoji = o.optString("emoji", "💡"),
+            emoji = o.optString("emoji", "💡").ifEmpty { "💡" },
+            bg = if (o.isNull("bg")) null else o.optString("bg").ifEmpty { null },
+            color = if (o.isNull("color")) null else o.optString("color").ifEmpty { null },
         )
     }
 }

@@ -87,8 +87,16 @@ fun buildStyled(
                 color = Color(0xFFEB5757),
                 background = if (dark) Color(0x33FFFFFF) else Color(0x14000000),
             )
-            MarkType.HIGHLIGHT -> SpanStyle(background = highlightColor(m.color, dark))
-            MarkType.COLOR -> SpanStyle(color = textColor(m.color))
+            MarkType.HIGHLIGHT -> SpanStyle(
+                background = parseHex(m.hex)?.let { if (dark) it.copy(alpha = 0.42f) else it } ?: highlightColor(m.color, dark),
+            )
+            MarkType.COLOR -> SpanStyle(color = parseHex(m.hex) ?: textColor(m.color))
+            // equação na linha criada no PC: aparece como um símbolo destacado
+            MarkType.MATH -> SpanStyle(
+                fontFamily = FontFamily.Monospace,
+                color = Color(0xFF8A5BD1),
+                background = if (dark) Color(0x33FFFFFF) else Color(0x148A5BD1),
+            )
         }
         b.addStyle(style, s, e)
     }
@@ -116,7 +124,7 @@ fun styleFor(type: BlockType, font: FontFamily, color: Color): TextStyle {
         BlockType.H1 -> base.copy(fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold)
         BlockType.H2 -> base.copy(fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold)
         BlockType.H3 -> base.copy(fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold)
-        BlockType.CODE -> base.copy(fontFamily = FontFamily.Monospace, fontSize = 14.sp, lineHeight = 21.sp)
+        BlockType.CODE, BlockType.MATH -> base.copy(fontFamily = FontFamily.Monospace, fontSize = 14.sp, lineHeight = 21.sp)
         BlockType.QUOTE -> base.copy(fontSize = 17.sp, lineHeight = 26.sp)
         else -> base
     }
@@ -139,7 +147,9 @@ fun BlockRow(
 ) {
     val dark = LocalDark.current
     val cs = MaterialTheme.colorScheme
-    val textCol = if (block.type == BlockType.TODO && block.checked) cs.onSurfaceVariant else cs.onBackground
+    val textCol = if (block.type == BlockType.TODO && block.checked) cs.onSurfaceVariant
+    else blockTextColor(block.color) ?: cs.onBackground
+    val blockBg = blockBgColor(block.bg, dark)
     var style = styleFor(block.type, font, textCol)
     if (block.type == BlockType.TODO && block.checked) style = style.copy(textDecoration = TextDecoration.LineThrough)
     val lineDp = with(LocalDensity.current) { style.lineHeight.toDp() }
@@ -148,7 +158,7 @@ fun BlockRow(
         BlockType.H1 -> 18.dp
         BlockType.H2 -> 14.dp
         BlockType.H3 -> 10.dp
-        BlockType.CALLOUT, BlockType.CODE -> 6.dp
+        BlockType.CALLOUT, BlockType.CODE, BlockType.MATH -> 6.dp
         else -> 2.dp
     }
 
@@ -196,7 +206,7 @@ fun BlockRow(
         else -> {}
     }
 
-    val boxed = block.type == BlockType.CALLOUT || block.type == BlockType.CODE
+    val boxed = block.type == BlockType.CALLOUT || block.type == BlockType.CODE || block.type == BlockType.MATH || blockBg != null
     val barColor = cs.onBackground
     Row(
         Modifier
@@ -205,7 +215,9 @@ fun BlockRow(
             .then(
                 if (boxed) Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .background(if (block.type == BlockType.CODE) cs.surfaceContainerHigh else cs.surfaceContainer)
+                    .background(
+                        blockBg ?: if (block.type == BlockType.CODE || block.type == BlockType.MATH) cs.surfaceContainerHigh else cs.surfaceContainer,
+                    )
                     .padding(horizontal = 12.dp, vertical = 10.dp)
                 else Modifier
             )
@@ -262,7 +274,10 @@ fun BlockRow(
                     .height(lineDp)
                     .clickable(enabled = !marker) { onCalloutEmoji(block.id) },
                 contentAlignment = Alignment.Center,
-            ) { Text(block.emoji, fontSize = 18.sp) }
+            ) { Text(com.pauta.app.model.displayIcon(block.emoji, "💡"), fontSize = 18.sp) }
+            BlockType.MATH -> Box(Modifier.width(26.dp).height(lineDp), contentAlignment = Alignment.CenterStart) {
+                Text("∑", fontSize = 18.sp, color = Color(0xFF8A5BD1))
+            }
             else -> {}
         }
 
@@ -330,13 +345,17 @@ private fun EditableText(
         value = value,
         onValueChange = { nv ->
             val b = vm.block(pageId, block.id) ?: return@BasicTextField
-            if (b.type != BlockType.CODE && nv.text.contains('\n')) {
+            val oldBreaks = b.text.count { it == '\n' }
+            val newBreaks = nv.text.count { it == '\n' }
+            if (b.type != BlockType.CODE && b.type != BlockType.MATH && newBreaks > oldBreaks) {
                 val newMarks = Marks.adjust(b.text, nv.text, b.marks)
+                var common = 0
+                while (common < b.text.length && common < nv.text.length && b.text[common] == nv.text[common]) common++
                 val lines = nv.text.split('\n')
-                if (lines.size == 2) {
-                    val idx = nv.text.indexOf('\n')
-                    val before = lines[0]
-                    val after = lines[1]
+                if (newBreaks - oldBreaks == 1 || oldBreaks > 0) {
+                    val idx = nv.text.indexOf('\n', common).let { if (it < 0) nv.text.indexOf('\n') else it }
+                    val before = nv.text.substring(0, idx)
+                    val after = nv.text.substring(idx + 1)
                     vm.splitBlock(
                         pageId, b.id, before, after,
                         Marks.slice(newMarks, 0, idx),

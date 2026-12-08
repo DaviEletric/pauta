@@ -16,6 +16,7 @@ enum class BlockType(val label: String, val hint: String) {
     QUOTE("Citação", "Citação"),
     CALLOUT("Destaque", "Escreva um destaque"),
     CODE("Código", "Código"),
+    MATH("Equação", "Equação"),
     DIVIDER("Divisor", ""),
     PAGE("Página", "");
 
@@ -24,10 +25,21 @@ enum class BlockType(val label: String, val hint: String) {
         get() = this == BULLET || this == NUMBERED || this == TODO || this == TOGGLE
 }
 
-enum class MarkType { BOLD, ITALIC, UNDERLINE, STRIKE, CODE, HIGHLIGHT, COLOR }
+enum class MarkType { BOLD, ITALIC, UNDERLINE, STRIKE, CODE, HIGHLIGHT, COLOR, MATH }
+
+/** Ícone salvo pelo PC (ícone da biblioteca ou imagem): no celular mostra um ícone padrão. */
+fun displayIcon(icon: String, fallback: String = "📄"): String =
+    if (icon.startsWith("i:") || icon.startsWith("http") || icon.startsWith("data:")) fallback else icon
 
 /** Formatação aplicada ao trecho [start, end) do texto de um bloco. */
-data class Mark(val type: MarkType, val start: Int, val end: Int, val color: Int = 0)
+data class Mark(
+    val type: MarkType,
+    val start: Int,
+    val end: Int,
+    val color: Int = 0,
+    val hex: String? = null,   // cor personalizada da paleta (#RRGGBB)
+    val value: String? = null, // fórmula LaTeX das equações na linha
+)
 
 data class Block(
     val id: String = newId(),
@@ -39,6 +51,8 @@ data class Block(
     val indent: Int = 0,
     val pageId: String? = null,
     val emoji: String = "💡",
+    val bg: String? = null,    // cor de fundo do bloco (nome ou #RRGGBB)
+    val color: String? = null, // cor do texto do bloco (nome ou #RRGGBB)
 )
 
 data class Page(
@@ -47,6 +61,8 @@ data class Page(
     val title: String = "",
     val icon: String = "",
     val cover: Int = -1,
+    val coverUrl: String? = null,
+    val coverY: Int = 50,
     val font: Int = 0,
     val favorite: Boolean = false,
     val trashed: Boolean = false,
@@ -94,7 +110,7 @@ object Marks {
     fun normalize(marks: List<Mark>): List<Mark> {
         val out = ArrayList<Mark>()
         marks.filter { it.end > it.start }
-            .groupBy { it.type to it.color }
+            .groupBy { if (it.type == MarkType.MATH) "MATH" + System.identityHashCode(it) else it.type.name + ":" + it.color + ":" + (it.hex ?: "") }
             .values
             .forEach { list ->
                 val sorted = list.sortedBy { it.start }

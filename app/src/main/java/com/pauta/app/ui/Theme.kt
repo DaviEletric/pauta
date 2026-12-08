@@ -44,6 +44,37 @@ val TEXT_COLORS = listOf(
 
 fun textColor(index: Int): Color = TEXT_COLORS.getOrNull(index)?.second ?: Color.Unspecified
 
+/** Converte "#RRGGBB" (cores da paleta criada no PC). */
+fun parseHex(h: String?): Color? {
+    if (h == null || h.length != 7 || !h.startsWith("#")) return null
+    return try { Color(android.graphics.Color.parseColor(h)) } catch (e: Exception) { null }
+}
+
+// mesmas cores nomeadas do PC: texto, fundo claro, fundo escuro
+private val NAMED_COLORS = mapOf(
+    "gray" to Triple(Color(0xFF9B9A97), Color(0xFFF1F1EF), Color(0xFF2F2F2F)),
+    "brown" to Triple(Color(0xFF8C6A5A), Color(0xFFF4EEEE), Color(0xFF4A3228)),
+    "orange" to Triple(Color(0xFFD9730D), Color(0xFFFBECDD), Color(0xFF5C3B23)),
+    "yellow" to Triple(Color(0xFFCB9B00), Color(0xFFFBF3DB), Color(0xFF564328)),
+    "green" to Triple(Color(0xFF0F7B6C), Color(0xFFEDF3EC), Color(0xFF243D30)),
+    "blue" to Triple(Color(0xFF2E7BD6), Color(0xFFE7F3F8), Color(0xFF143A4E)),
+    "purple" to Triple(Color(0xFF8A5BD1), Color(0xFFF6F3F9), Color(0xFF3C2D49)),
+    "pink" to Triple(Color(0xFFC4317F), Color(0xFFFAF1F5), Color(0xFF4E2C3C)),
+    "red" to Triple(Color(0xFFE03E3E), Color(0xFFFDEBEC), Color(0xFF522E2A)),
+)
+
+fun blockBgColor(v: String?, dark: Boolean): Color? {
+    if (v.isNullOrEmpty()) return null
+    parseHex(v)?.let { return if (dark) it.copy(alpha = 0.33f) else it }
+    val n = NAMED_COLORS[v] ?: return null
+    return if (dark) n.third else n.second
+}
+
+fun blockTextColor(v: String?): Color? {
+    if (v.isNullOrEmpty()) return null
+    return parseHex(v) ?: NAMED_COLORS[v]?.first
+}
+
 val COVERS: List<Brush> = listOf(
     Brush.linearGradient(listOf(Color(0xFFFFD86F), Color(0xFFFC6262))),
     Brush.linearGradient(listOf(Color(0xFF7F7FD5), Color(0xFF86A8E7), Color(0xFF91EAE4))),

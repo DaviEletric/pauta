@@ -6,7 +6,7 @@
   "author": "J.A.",
   "main": "main.js",
   "scripts": {
-    "build": "esbuild src/app.js --bundle --format=iife --target=chrome120 --outfile=app/app.js",
+    "build": "esbuild src/app.js --bundle --format=iife --target=chrome120 --outfile=app/app.js --loader:.woff2=file --loader:.woff=file --loader:.ttf=file --asset-names=fonts/[name]-[hash]",
     "start": "npm run build && electron .",
     "dist": "npm run build && electron-builder --win nsis portable --publish never"
   },
@@ -14,7 +14,12 @@
     "electron": "^31.7.7",
     "electron-builder": "^24.13.3",
     "esbuild": "^0.23.1",
-    "firebase": "^10.14.1"
+    "firebase": "^10.14.1",
+    "lucide": "0.460.0",
+    "katex": "0.16.11",
+    "@fontsource-variable/lexend": "^5.1.0",
+    "@fontsource-variable/plus-jakarta-sans": "^5.1.0",
+    "@fontsource-variable/montserrat": "^5.1.0"
   },
   "build": {
     "appId": "com.pauta.pc",

@@ -69,7 +69,7 @@ import com.pauta.app.model.Page
 
 @Composable
 fun PageIcon(page: Page?, size: Int = 18) {
-    val icon = page?.icon.orEmpty()
+    val icon = com.pauta.app.model.displayIcon(page?.icon.orEmpty(), "")
     Box(Modifier.size((size + 6).dp), contentAlignment = Alignment.Center) {
         if (icon.isNotEmpty()) Text(icon, fontSize = size.sp)
         else Text("📄", fontSize = (size - 2).sp)
