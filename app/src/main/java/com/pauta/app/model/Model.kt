@@ -18,10 +18,12 @@ enum class BlockType(val label: String, val hint: String) {
     CODE("Código", "Código"),
     MATH("Equação", "Equação"),
     TABLE("Tabela", ""),
+    IMAGE("Imagem", ""),
+    VIDEO("Vídeo", ""),
     DIVIDER("Divisor", ""),
     PAGE("Página", "");
 
-    val hasText: Boolean get() = this != DIVIDER && this != PAGE && this != MATH && this != TABLE
+    val hasText: Boolean get() = this != DIVIDER && this != PAGE && this != MATH && this != TABLE && this != IMAGE && this != VIDEO
     val keepsTypeOnEnter: Boolean
         get() = this == BULLET || this == NUMBERED || this == TODO || this == TOGGLE
 }

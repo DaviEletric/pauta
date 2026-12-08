@@ -87,12 +87,34 @@ const TYPES = {
   CODE: ['Código', 'Código', 'code', 'codigo code'],
   MATH: ['Equação em bloco', 'Equação', 'sigma', 'equacao formula math latex katex bloco'],
   TABLE: ['Tabela', '', 'table', 'tabela table planilha grade'],
+  IMAGE: ['Imagem', '', 'image', 'imagem foto figura picture link'],
+  VIDEO: ['Vídeo', '', 'youtube', 'video youtube filme assistir link'],
   DIVIDER: ['Divisor', '', 'minus', 'divisor linha separador'],
 };
-const TYPE_ORDER = ['TEXT', 'H1', 'H2', 'H3', 'TODO', 'BULLET', 'NUMBERED', 'TOGGLE', 'PAGE', 'TABLE', 'QUOTE', 'CALLOUT', 'CODE', 'MATH', 'DIVIDER'];
+const TYPE_ORDER = ['TEXT', 'H1', 'H2', 'H3', 'TODO', 'BULLET', 'NUMBERED', 'TOGGLE', 'PAGE', 'TABLE', 'IMAGE', 'VIDEO', 'QUOTE', 'CALLOUT', 'CODE', 'MATH', 'DIVIDER'];
 const SLASH_EXTRA = [['INLINE_MATH', 'Equação na linha', 'radical', 'equacao inline linha formula math latex']];
 const KEEPS = new Set(['BULLET', 'NUMBERED', 'TODO', 'TOGGLE']);
-const hasText = (t) => t !== 'DIVIDER' && t !== 'PAGE' && t !== 'MATH' && t !== 'TABLE';
+const hasText = (t) => t !== 'DIVIDER' && t !== 'PAGE' && t !== 'MATH' && t !== 'TABLE' && t !== 'IMAGE' && t !== 'VIDEO';
+const isMedia = (t) => t === 'IMAGE' || t === 'VIDEO';
+// ---- links de imagem e vídeo ----
+const YT_RE = /(?:youtube\.com\/(?:watch\?(?:[^#\s]*&)?v=|embed\/|shorts\/|live\/|v\/)|youtu\.be\/|youtube-nocookie\.com\/embed\/)([A-Za-z0-9_-]{11})/;
+const ytId = (u) => (u.match(YT_RE) || [])[1] || null;
+const isImgUrl = (u) => /^(https?:\/\/\S+\.(png|jpe?g|gif|webp|svg|bmp|avif)(\?\S*)?|data:image\/\S+)$/i.test(u);
+const isVidFile = (u) => /^https?:\/\/\S+\.(mp4|webm|m4v|mov)(\?\S*)?$/i.test(u);
+function ytStart(u) {
+  const t = (u.match(/[?&#](?:t|start)=([0-9hms]+)/) || [])[1]; if (!t) return 0;
+  if (/^\d+$/.test(t)) return +t;
+  let n = 0; t.replace(/(\d+)([hms])/g, (_, a, k) => { n += +a * (k === 'h' ? 3600 : k === 'm' ? 60 : 1); }); return n;
+}
+function mediaFromText(raw) {
+  const t = (raw || '').trim();
+  if (!t || (/\s/.test(t) && !t.startsWith('!['))) return null;
+  const mi = t.match(/^!\[[^\]]*\]\((\S+?)(?:\s+"[^"]*")?\)$/); if (mi) return { type: 'IMAGE', text: mi[1] };
+  if (!/^(https?:|data:image)/.test(t)) return null;
+  if (ytId(t) || isVidFile(t)) return { type: 'VIDEO', text: t };
+  if (isImgUrl(t)) return { type: 'IMAGE', text: t };
+  return null;
+}
 const emptyRows = (r = 3, c = 3) => Array.from({ length: r }, () => Array.from({ length: c }, () => ''));
 const OBJ = '\uFFFC'; // caractere que representa uma equação na linha
 
@@ -642,6 +664,14 @@ function convert(id, type) {
     b.type = 'PAGE'; b.pageId = cid; b.text = ''; b.marks = [];
     touch(p); openPage(cid); setTimeout(() => focusTitle(), 30); return;
   }
+  if (isMedia(type)) {
+    const guess = mediaFromText(b.text.replace(new RegExp(OBJ, 'g'), ''));
+    b.type = type; b.text = guess ? guess.text : ''; b.marks = []; delete b.rows;
+    touch(p); renderPage();
+    if (!b.text) setTimeout(() => { const el = document.querySelector(`.block[data-id="${id}"] .media-empty`); if (el) mediaPicker(id, el.getBoundingClientRect()); }, 30);
+    return;
+  }
+  if (isMedia(b.type)) { b.text = ''; b.marks = []; }
   if (type === 'TABLE') {
     const first = b.text.replace(new RegExp(OBJ, 'g'), '');
     b.type = 'TABLE'; b.rows = emptyRows(); b.rows[0][0] = first; b.header = true; b.text = ''; b.marks = [];
@@ -661,6 +691,11 @@ function convert(id, type) {
 function insertTypeAfter(afterId, type) {
   const ind = afterId && blk(afterId) ? blk(afterId).indent : 0;
   if (type === 'MATH') { const nb = newBlock({ type: 'MATH', indent: ind }); insertAfter(afterId, nb, false); setTimeout(() => openEquationBlock(nb.id), 30); return; }
+  if (isMedia(type)) {
+    const nb = newBlock({ type, indent: ind }); insertAfter(afterId, nb, false);
+    setTimeout(() => { const el = document.querySelector(`.block[data-id="${nb.id}"] .media-empty`); if (el) mediaPicker(nb.id, el.getBoundingClientRect()); }, 40);
+    return;
+  }
   if (type === 'TABLE') { const nb = newBlock({ type: 'TABLE', indent: ind, rows: emptyRows(), header: true }); S.focusCell = [nb.id, 0, 0]; insertAfter(afterId, nb, false); return; }
   if (type === 'INLINE_MATH') { const nb = newBlock({ indent: ind }); insertAfter(afterId, nb); setTimeout(() => insertInlineMath(nb.id), 30); return; }
   const nb = newBlock({ type: type === 'PAGE' || type === 'DIVIDER' ? 'TEXT' : type, indent: ind });
@@ -883,6 +918,9 @@ function renderBlock(b, num) {
   } else if (b.type === 'TABLE') {
     d.innerHTML = gut;
     d.appendChild(renderTable(b));
+  } else if (isMedia(b.type)) {
+    d.innerHTML = gut;
+    d.appendChild(renderMedia(b));
   } else if (b.type === 'MATH') {
     d.innerHTML = gut + `<div class="eq ${b.text ? '' : 'empty'}">${b.text ? tex(b.text, true) : `${ic('sigma', 18)} Adicionar uma equação`}</div>`;
     d.querySelector('.eq').onclick = () => { if (!S.marker) openEquationBlock(b.id); };
@@ -904,6 +942,86 @@ function renderBlock(b, num) {
   d.querySelector('.g-add').onclick = () => { insertTypeAfter(b.id, 'TEXT'); };
   d.querySelector('.g-grip').addEventListener('pointerdown', (e) => gripDown(e, b.id));
   return d;
+}
+
+// ====================================================================
+// Imagens e vídeos
+// ====================================================================
+function renderMedia(b) {
+  const w = document.createElement('div'); w.className = 'media-wrap';
+  const url = (b.text || '').trim();
+  if (!url) {
+    w.innerHTML = `<button class="media-empty">${ic(b.type === 'IMAGE' ? 'image' : 'youtube', 20)}<span>${b.type === 'IMAGE' ? 'Adicionar uma imagem (link ou arquivo)' : 'Incorporar um vídeo do YouTube (cole o link)'}</span></button>`;
+    w.querySelector('button').onclick = (e) => { if (!S.marker) mediaPicker(b.id, e.currentTarget.getBoundingClientRect()); };
+    return w;
+  }
+  const tools = (extra) => `<div class="media-tools">${extra}<button data-m="edit" title="Trocar link">${ic('link', 15)}</button></div>`;
+  if (b.type === 'IMAGE') {
+    w.innerHTML = `<figure class="media img"><img src="${esc(url)}" alt="" draggable="false" referrerpolicy="no-referrer">` +
+      tools(`<button data-m="full" title="Ver em tamanho grande">${ic('maximize-2', 15)}</button>`) + '</figure>';
+    const im = w.querySelector('img');
+    im.onerror = () => { w.querySelector('figure').classList.add('broken'); im.replaceWith(Object.assign(document.createElement('div'), { className: 'media-err', textContent: 'Não foi possível carregar a imagem. Confira o link.' })); };
+    im.ondblclick = () => imageLightbox(url);
+  } else {
+    const id = ytId(url);
+    if (id) {
+      const st = ytStart(url);
+      const src = `https://www.youtube-nocookie.com/embed/${id}?rel=0&modestbranding=1&playsinline=1${st ? '&start=' + st : ''}`;
+      w.innerHTML = `<div class="media vid"><div class="ratio"><iframe src="${src}" title="Vídeo do YouTube" frameborder="0" referrerpolicy="strict-origin-when-cross-origin" ` +
+        `allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen" allowfullscreen></iframe></div>` +
+        tools(`<button data-m="win" title="Abrir em uma janela do Pauta">${ic('picture-in-picture-2', 15)}</button>`) + '</div>';
+    } else if (isVidFile(url)) {
+      w.innerHTML = `<div class="media vid"><video src="${esc(url)}" controls preload="metadata"></video>${tools('')}</div>`;
+    } else {
+      w.innerHTML = `<div class="media vid"><div class="media-err">Esse link não é de um vídeo do YouTube. ${esc(url)}</div>${tools('')}</div>`;
+    }
+  }
+  w.querySelectorAll('[data-m]').forEach((bt) => {
+    bt.onclick = (e) => {
+      const a = bt.dataset.m;
+      if (a === 'edit') { if (!S.marker) mediaPicker(b.id, e.currentTarget.getBoundingClientRect()); }
+      if (a === 'full') imageLightbox(url);
+      if (a === 'win') { const id = ytId(url); window.open(`https://www.youtube.com/watch?v=${id}${ytStart(url) ? '&t=' + ytStart(url) + 's' : ''}`, '_blank'); }
+    };
+  });
+  return w;
+}
+function setMedia(id, url) {
+  const b = blk(id); if (!b) return;
+  const m = mediaFromText(url);
+  if (m) b.type = m.type;
+  b.text = m ? m.text : url.trim(); b.marks = [];
+  touch(P()); renderPage();
+}
+function mediaPicker(id, rect) {
+  const b = blk(id); if (!b) return;
+  const isImg = b.type === 'IMAGE';
+  let tab = 'link';
+  const draw = () => popup((isImg ? tabsHTML([['link', 'Link'], ['upload', 'Enviar imagem']], tab) : '<div class="lbl">Link do vídeo</div>') + '<div class="tabbody"></div>', rect, (m) => {
+    m.querySelectorAll('[data-tab]').forEach((t) => { t.onclick = () => { tab = t.dataset.tab; draw(); }; });
+    const body = m.querySelector('.tabbody');
+    if (tab === 'link') {
+      body.innerHTML = `<input class="field" placeholder="${isImg ? 'Cole o link da imagem (https://…)' : 'Cole o link do YouTube (https://youtu.be/…)'}" value="${esc(b.text && !b.text.startsWith('data:') ? b.text : '')}">` +
+        `<button class="primary" style="margin-top:8px;width:100%">${isImg ? 'Aplicar imagem' : 'Incorporar vídeo'}</button>` +
+        `<div class="sub" style="margin-top:6px">${isImg ? 'PNG, JPG, GIF, WEBP ou SVG da internet.' : 'Funciona com links do YouTube (vídeo, Shorts ou ao vivo) e arquivos .mp4.'}</div>`;
+      const inp = body.querySelector('input');
+      const go = () => {
+        const v = inp.value.trim();
+        if (!/^(https?:|data:image)/.test(v)) { toast('Cole um link começando com https://'); return; }
+        if (!isImg && !ytId(v) && !isVidFile(v)) { toast('Esse link não parece ser de um vídeo do YouTube'); return; }
+        closePopup(); setMedia(id, v);
+      };
+      body.querySelector('button').onclick = go; inp.onkeydown = (e) => { if (e.key === 'Enter') go(); };
+      setTimeout(() => { inp.focus(); inp.select(); }, 0);
+    } else {
+      body.innerHTML = `<button class="lbtn" style="width:100%;height:60px">${ic('upload', 18)} Escolher imagem do computador</button><div class="sub" style="margin-top:6px">A imagem é comprimida e vai junto com a página. Para fotos grandes, prefira um link.</div>`;
+      body.querySelector('button').onclick = () => chooseFile(async (f) => { try { const d = await imageFileToDataURL(f, 1400, 1400, false); closePopup(); setMedia(id, d); } catch (e) { toast('Não foi possível ler a imagem'); } });
+    }
+  }, { wide: true });
+  draw();
+}
+function imageLightbox(url) {
+  modal(`<div class="lightbox"><img src="${esc(url)}" alt=""></div>`, (m) => { m.classList.add('lb'); m.onclick = () => closeModal(); });
 }
 
 // ====================================================================
@@ -1249,7 +1367,7 @@ function paintSel(t, color) {
 // ====================================================================
 function parseInline(src) {
   let text = ''; const marks = [];
-  const re = /(`[^`\n]+`)|(\$\$[^$\n]+\$\$)|(\$[^\s$][^$\n]*?\$)|(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(~~[^~\n]+~~)|(==[^=\n]+==)|(\*[^*\s][^*\n]*?\*)|((?<![\w])_[^_\s][^_\n]*?_(?![\w]))|(\[[^\]\n]+\]\([^)\s]+\))/g;
+  const re = /(`[^`\n]+`)|(\$\$[^$\n]+\$\$)|(\$[^\s$][^$\n]*?\$)|(\*\*[^\n]+?\*\*)|(__[^_\n]+__)|(~~[^~\n]+~~)|(==[^=\n]+==)|(\*[^*\s][^*\n]*?\*)|((?<![\w])_[^_\s][^_\n]*?_(?![\w]))|(\[[^\]\n]+\]\([^)\s]+\))|(<(u|ins|b|strong|i|em|s|del|strike|mark|code)>([\s\S]*?)<\/\12>)|(<br\s*\/?>)/gi;
   let last = 0; let m;
   while ((m = re.exec(src))) {
     text += src.slice(last, m.index); last = m.index + m[0].length;
@@ -1263,11 +1381,15 @@ function parseInline(src) {
     else if (m[7]) add(tok.slice(2, -2), 'HIGHLIGHT');
     else if (m[8] || m[9]) add(tok.slice(1, -1), 'ITALIC');
     else if (m[10]) { const lt = tok.slice(1, tok.indexOf('](')); add(lt, 'UNDERLINE'); }
+    else if (m[11]) { const tg = m[12].toLowerCase(); add(m[13], { u: 'UNDERLINE', ins: 'UNDERLINE', b: 'BOLD', strong: 'BOLD', i: 'ITALIC', em: 'ITALIC', s: 'STRIKE', del: 'STRIKE', strike: 'STRIKE', mark: 'HIGHLIGHT', code: 'CODE' }[tg]); }
+    else if (m[14]) text += '\n';
   }
   text += src.slice(last);
   return { text, marks: M.normalize(marks.filter((x) => x.e > x.s)) };
 }
+const stripMd = (x) => x.replace(/<\/?(u|ins|b|strong|i|em|s|del|strike|mark|code)>/gi, '').replace(/\*\*|__|~~|==/g, '').trim();
 function looksLikeMarkdown(t) {
+  if (/<(u|b|strong|i|em|mark)>[^<\n]+<\/\1>/i.test(t)) return true;
   if (/(^|\n)\s*\|.*\|\s*\n\s*\|[\s:|-]+\|/.test(t)) return true;
   return /(^|\n)\s{0,3}(#{1,6}\s|[-*+]\s+\S|\d+[.)]\s+\S|>\s?\S|```|\$\$|-\s\[[ xX]\]|---\s*(\n|$))/.test(t) || /\*\*[^*\n]+\*\*/.test(t);
 }
@@ -1308,12 +1430,16 @@ function parseMarkdown(src) {
       while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) tl.push(lines[i++].trim());
       const isSep = (l) => /^\|[\s:|-]+\|$/.test(l);
       const header = tl.length > 1 && isSep(tl[1]);
-      const rows = tl.filter((l) => !isSep(l)).map((l) => l.slice(1, -1).split('|').map((x) => x.trim().replace(/\*\*/g, '')));
+      const rows = tl.filter((l) => !isSep(l)).map((l) => l.slice(1, -1).split('|').map(stripMd));
       const w = Math.max(...rows.map((r) => r.length)); rows.forEach((r) => { while (r.length < w) r.push(''); });
       out.push(newBlock({ type: 'TABLE', rows, header }));
       continue;
     }
+    const media = mediaFromText(body);
+    if (type === 'TEXT' && media) { out.push(newBlock(media)); i++; continue; }
     const r = parseInline(body);
+    // título todo em negrito: o próprio título já é negrito
+    if (/^H[123]$/.test(type)) r.marks = r.marks.filter((x) => !(x.t === 'BOLD' && x.s === 0 && x.e >= r.text.length));
     out.push(newBlock({ type, text: r.text, marks: r.marks, checked, indent: type === 'TEXT' ? 0 : ind }));
     i++;
   }
@@ -1394,9 +1520,19 @@ function onPaste(e, el, id) {
   const html = e.clipboardData.getData('text/html') || '';
   if (b.type === 'CODE') { insertAtCaret(el, b, plain); return; }
   const files = [...(e.clipboardData.files || [])];
-  if (!plain && !html && files.length) { toast('Imagens ainda não são suportadas dentro da página'); return; }
+  if (!plain.trim() && files.length && files[0].type.startsWith('image/')) {
+    imageFileToDataURL(files[0], 1400, 1400, false).then((d) => {
+      const nb = newBlock({ type: 'IMAGE', text: d, indent: b.indent });
+      const p = P();
+      if (!b.text.trim() && hasText(b.type)) Object.assign(b, { type: 'IMAGE', text: d, marks: [] }); else p.blocks.splice(bIndex(id) + 1, 0, nb);
+      touch(p); renderPage(); toast('Imagem colada');
+    }).catch(() => toast('Não foi possível ler a imagem'));
+    return;
+  }
   let blocks = null;
-  if (plain && looksLikeMarkdown(plain)) blocks = parseMarkdown(plain);
+  const media = mediaFromText(plain);
+  if (media) blocks = [newBlock(media)];
+  else if (plain && looksLikeMarkdown(plain)) blocks = parseMarkdown(plain);
   else if (html && /<(h[1-6]|li|pre|blockquote|hr|table|strong|b|em|i|mark|code|p)[\s>]/i.test(html) && !/^\s*<meta[^>]*>\s*<span[^>]*>[^<]*<\/span>\s*$/i.test(html)) blocks = parseHTML(html);
   if (!blocks) {
     if (!plain) return;
@@ -1410,7 +1546,12 @@ function onPaste(e, el, id) {
   const tailText = b.text.slice(sel[1]); const tailMarks = M.slice(b.marks, sel[1], b.text.length);
   const headText = b.text.slice(0, sel[0]); const headMarks = M.slice(b.marks, 0, sel[0]);
   let insertAt = bIndex(id);
-  if (!headText.trim() && hasText(blocks[0].type)) {
+  const pastedCount = blocks.length;
+  if (!headText.trim() && !tailText.trim() && isMedia(blocks[0].type)) {
+    const f = blocks.shift();
+    b.type = f.type; b.text = f.text; b.marks = [];
+    if (!blocks.length) { const nb = newBlock({ indent: b.indent }); p.blocks.splice(insertAt + 1, 0, nb); S.focusAfter = [nb.id, 0]; touch(p); renderPage(); return; }
+  } else if (!headText.trim() && hasText(blocks[0].type)) {
     const f = blocks.shift();
     b.type = f.type; b.text = f.text; b.marks = f.marks; b.checked = f.checked; b.indent = Math.max(b.indent, f.indent);
   } else if (hasText(blocks[0].type) && blocks[0].type === 'TEXT') {
@@ -1426,7 +1567,7 @@ function onPaste(e, el, id) {
     else { const nb = newBlock({ text: tailText, marks: tailMarks }); p.blocks.splice(bIndex(last.id) + 1, 0, nb); last = nb; S.focusAfter = [nb.id, 0]; }
   } else if (hasText(last.type)) S.focusAfter = [last.id, last.text.length];
   touch(p); renderPage();
-  toast(`${blocks.length + 1} blocos colados com formatação`);
+  toast(`${pastedCount} blocos colados com formatação`);
 }
 function pasteInline(el, b, text, marks) {
   const sel = selIn(el) || [b.text.length, b.text.length];
@@ -1817,7 +1958,7 @@ document.addEventListener('pointerdown', (e) => {
     const from = (fromEl && fromEl.dataset.id) || S.selAnchor || (S.sel.size ? [...S.sel][0] : null);
     if (from) { e.preventDefault(); ae && ae.blur && ae.blur(); S.selAnchor = from; selectRange(from, blockEl.dataset.id); return; }
   }
-  if (e.target.closest('.text, .title, button, input, textarea, .gut, .cover, .page-icon, .head-btns, .eq, .pagelink, .check, .tog, .emo, a, .tbl-wrap')) return;
+  if (e.target.closest('.text, .title, button, input, textarea, .gut, .cover, .page-icon, .head-btns, .eq, .pagelink, .check, .tog, .emo, a, .tbl-wrap, .media-wrap')) return;
   marquee.on = true; marquee.moved = false; marquee.x0 = e.clientX; marquee.y0 = e.clientY + $('#scroller').scrollTop;
 });
 document.addEventListener('pointermove', (e) => {
@@ -1915,7 +2056,7 @@ function blocksToMarkdown(list) {
     const L = {
       TEXT: t, H1: '# ' + t, H2: '## ' + t, H3: '### ' + t, BULLET: '- ' + t, NUMBERED: `${n}. ${t}`,
       TODO: (b.checked ? '- [x] ' : '- [ ] ') + t, TOGGLE: '- ' + t, QUOTE: '> ' + t, CALLOUT: '> ' + t,
-      CODE: '```\n' + b.text + '\n```', MATH: '$$\n' + b.text + '\n$$', DIVIDER: '---', TABLE: tableToMarkdown(b), PAGE: '[' + titleOf(S.pages[b.pageId]) + ']',
+      CODE: '```\n' + b.text + '\n```', MATH: '$$\n' + b.text + '\n$$', DIVIDER: '---', TABLE: tableToMarkdown(b), IMAGE: b.text.startsWith('data:') ? '![imagem](imagem enviada)' : `![](${b.text})`, VIDEO: b.text, PAGE: '[' + titleOf(S.pages[b.pageId]) + ']',
     }[b.type] ?? t;
     return pad + L;
   }).join('\n');

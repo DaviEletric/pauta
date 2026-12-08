@@ -89,6 +89,8 @@ fun iconFor(type: BlockType): ImageVector = when (type) {
     BlockType.CODE -> Icons.Filled.Code
     BlockType.MATH -> Icons.Filled.Functions
     BlockType.TABLE -> Icons.Filled.TableChart
+    BlockType.IMAGE -> Icons.Filled.Image
+    BlockType.VIDEO -> Icons.Filled.SmartDisplay
     BlockType.DIVIDER -> Icons.Filled.HorizontalRule
     BlockType.PAGE -> Icons.Filled.Description
 }
@@ -417,6 +419,14 @@ fun PageScreen(vm: AppViewModel, pageId: String) {
         }
     }
 
+    // ---------- link de imagem / vídeo ----------
+    val mediaId = vm.mediaEdit
+    if (mediaId != null) {
+        val mb = vm.block(pageId, mediaId)
+        if (mb == null || (mb.type != BlockType.IMAGE && mb.type != BlockType.VIDEO)) vm.mediaEdit = null
+        else key(mediaId) { MediaLinkDialog(vm, pageId, mb) { vm.mediaEdit = null } }
+    }
+
     // ---------- folhas inferiores ----------
     val current = sheet
     if (current != null) {
@@ -680,6 +690,8 @@ private fun EditorToolbar(
         }
         TB(Icons.Filled.Palette, "Cores", onClick = onColors)
         TB(Icons.Filled.TableChart, "Tabela") { vm.insertTypeAfter(pageId, e.blockId, BlockType.TABLE) }
+        TB(Icons.Filled.Image, "Imagem") { vm.insertTypeAfter(pageId, e.blockId, BlockType.IMAGE) }
+        TB(Icons.Filled.SmartDisplay, "Vídeo do YouTube") { vm.insertTypeAfter(pageId, e.blockId, BlockType.VIDEO) }
         TB(Icons.Filled.FormatIndentIncrease, "Recuar") { vm.indent(e.pageId, e.blockId, 1) }
         TB(Icons.Filled.FormatIndentDecrease, "Avançar") { vm.indent(e.pageId, e.blockId, -1) }
         TB(Icons.Filled.ArrowUpward, "Mover para cima") { vm.moveBlock(e.pageId, e.blockId, -1) }

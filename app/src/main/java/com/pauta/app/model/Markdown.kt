@@ -4,9 +4,22 @@ package com.pauta.app.model
 object Markdown {
 
     private val inlineRe = Regex(
-        "(`[^`\\n]+`)|(\\$\\$[^$\\n]+\\$\\$)|(\\$[^\\s$][^$\\n]*?\\$)|(\\*\\*[^*\\n]+\\*\\*)|(__[^_\\n]+__)|(~~[^~\\n]+~~)|(==[^=\\n]+==)|" +
-            "(\\*[^*\\s][^*\\n]*?\\*)|((?<![\\w])_[^_\\s][^_\\n]*?_(?![\\w]))|(\\[[^\\]\\n]+\\]\\([^)\\s]+\\))",
+        "(`[^`\\n]+`)|(\\$\\$[^$\\n]+\\$\\$)|(\\$[^\\s$][^$\\n]*?\\$)|(\\*\\*[^\\n]+?\\*\\*)|(__[^_\\n]+__)|(~~[^~\\n]+~~)|(==[^=\\n]+==)|" +
+            "(\\*[^*\\s][^*\\n]*?\\*)|((?<![\\w])_[^_\\s][^_\\n]*?_(?![\\w]))|(\\[[^\\]\\n]+\\]\\([^)\\s]+\\))|" +
+            "(<(u|ins|b|strong|i|em|s|del|strike|mark|code)>([\\s\\S]*?)</\\12>)|(<br\\s*/?>)",
+        RegexOption.IGNORE_CASE,
     )
+
+    private val TAGS = mapOf(
+        "u" to MarkType.UNDERLINE, "ins" to MarkType.UNDERLINE, "b" to MarkType.BOLD, "strong" to MarkType.BOLD,
+        "i" to MarkType.ITALIC, "em" to MarkType.ITALIC, "s" to MarkType.STRIKE, "del" to MarkType.STRIKE,
+        "strike" to MarkType.STRIKE, "mark" to MarkType.HIGHLIGHT, "code" to MarkType.CODE,
+    )
+
+    /** Remove marcações (**, <u>…) de textos simples, como células de tabela. */
+    fun strip(x: String): String =
+        x.replace(Regex("</?(u|ins|b|strong|i|em|s|del|strike|mark|code)>", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\*\\*|__|~~|=="), "").trim()
 
     data class Inline(val text: String, val marks: List<Mark>)
 
@@ -36,6 +49,8 @@ object Markdown {
                 g[7] != null -> add(tok.substring(2, tok.length - 2), MarkType.HIGHLIGHT)
                 g[8] != null || g[9] != null -> add(tok.substring(1, tok.length - 1), MarkType.ITALIC)
                 g[10] != null -> add(tok.substring(1, tok.indexOf("](")), MarkType.UNDERLINE)
+                g[11] != null -> add(g[13]?.value ?: "", TAGS[g[12]!!.value.lowercase()] ?: MarkType.UNDERLINE)
+                g[14] != null -> sb.append('\n')
             }
         }
         sb.append(src.substring(last))
@@ -45,7 +60,8 @@ object Markdown {
     /** Texto com cara de Markdown (títulos, listas, tabelas, código, negrito…). */
     fun looksLikeMarkdown(t: String): Boolean =
         Regex("(^|\\n)\\s{0,3}(#{1,6}\\s|[-*+]\\s+\\S|\\d+[.)]\\s+\\S|>\\s?\\S|```|\\$\\$|-\\s\\[[ xX]\\]|---\\s*(\\n|$)|\\|.*\\|)").containsMatchIn(t) ||
-            Regex("\\*\\*[^*\\n]+\\*\\*").containsMatchIn(t)
+            Regex("\\*\\*[^*\\n]+\\*\\*").containsMatchIn(t) ||
+            Regex("<(u|b|strong|i|em|mark)>[^<\\n]+</\\1>", RegexOption.IGNORE_CASE).containsMatchIn(t)
 
     fun parse(src: String): List<Block> {
         val lines = src.replace("\r", "").replace("\t", "    ").split('\n')
@@ -79,7 +95,7 @@ object Markdown {
                 while (i < lines.size && Regex("^\\s*\\|.*\\|\\s*$").matches(lines[i])) tl.add(lines[i++].trim())
                 val isSep = { l: String -> Regex("^\\|[\\s:|-]+\\|$").matches(l) }
                 val header = tl.size > 1 && isSep(tl[1])
-                val rows = tl.filterNot(isSep).map { l -> l.substring(1, l.length - 1).split('|').map { it.trim().replace("**", "") } }
+                val rows = tl.filterNot(isSep).map { l -> l.substring(1, l.length - 1).split('|').map { strip(it) } }
                 val w = rows.maxOfOrNull { it.size } ?: 1
                 out.add(Block(type = BlockType.TABLE, rows = rows.map { r -> r + List(w - r.size) { "" } }, header = header))
                 continue
@@ -113,7 +129,14 @@ object Markdown {
                     }
                 }
             }
-            val r = parseInline(body)
+            if (type == BlockType.TEXT) {
+                val media = Media.fromText(body)
+                if (media != null) { out.add(media); i++; continue }
+            }
+            var r = parseInline(body)
+            // título todo em negrito: o próprio título já é negrito
+            if (type == BlockType.H1 || type == BlockType.H2 || type == BlockType.H3)
+                r = r.copy(marks = r.marks.filterNot { it.type == MarkType.BOLD && it.start == 0 && it.end >= r.text.length })
             out.add(Block(type = type, text = r.text, marks = r.marks, checked = checked, indent = if (type == BlockType.TEXT) 0 else ind))
             i++
         }
@@ -134,5 +157,41 @@ object Markdown {
         if (rows.isEmpty()) return ""
         fun line(r: List<String>) = "| " + r.joinToString(" | ") { it.replace("|", "\\|") } + " |"
         return (listOf(line(rows[0]), "| " + rows[0].joinToString(" | ") { "---" } + " |") + rows.drop(1).map { line(it) }).joinToString("\n")
+    }
+}
+
+/** Links de imagem e de vídeo (YouTube ou arquivo de vídeo). */
+object Media {
+    private val yt = Regex("(?:youtube\\.com/(?:watch\\?(?:[^#\\s]*&)?v=|embed/|shorts/|live/|v/)|youtu\\.be/|youtube-nocookie\\.com/embed/)([A-Za-z0-9_-]{11})")
+    private val img = Regex("^(https?://\\S+\\.(png|jpe?g|gif|webp|svg|bmp|avif)(\\?\\S*)?|data:image/\\S+)$", RegexOption.IGNORE_CASE)
+    private val vid = Regex("^https?://\\S+\\.(mp4|webm|m4v|mov)(\\?\\S*)?$", RegexOption.IGNORE_CASE)
+    private val mdImg = Regex("^!\\[[^\\]]*\\]\\((\\S+?)(?:\\s+\"[^\"]*\")?\\)$")
+
+    fun youtubeId(url: String): String? = yt.find(url)?.groupValues?.get(1)
+
+    /** Momento inicial (?t=90 ou &t=1m30s) em segundos. */
+    fun startSeconds(url: String): Int {
+        val t = Regex("[?&#](?:t|start)=([0-9hms]+)").find(url)?.groupValues?.get(1) ?: return 0
+        if (t.all { it.isDigit() }) return t.toInt()
+        var total = 0
+        Regex("(\\d+)([hms])").findAll(t).forEach { m ->
+            val n = m.groupValues[1].toInt()
+            total += when (m.groupValues[2]) { "h" -> n * 3600; "m" -> n * 60; else -> n }
+        }
+        return total
+    }
+
+    fun isVideoFile(url: String) = vid.matches(url)
+    fun isImage(url: String) = img.matches(url)
+
+    /** Uma linha que é só um link de imagem/vídeo vira o bloco correspondente. */
+    fun fromText(raw: String): Block? {
+        val t = raw.trim()
+        if (t.isEmpty() || t.contains(' ') && !t.startsWith("![")) return null
+        mdImg.find(t)?.let { return Block(type = BlockType.IMAGE, text = it.groupValues[1]) }
+        if (!t.startsWith("http") && !t.startsWith("data:image")) return null
+        if (youtubeId(t) != null || isVideoFile(t)) return Block(type = BlockType.VIDEO, text = t)
+        if (isImage(t)) return Block(type = BlockType.IMAGE, text = t)
+        return null
     }
 }

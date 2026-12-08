@@ -209,7 +209,7 @@ fun BlockRow(
         BlockType.H1 -> 18.dp
         BlockType.H2 -> 14.dp
         BlockType.H3 -> 10.dp
-        BlockType.CALLOUT, BlockType.CODE, BlockType.MATH, BlockType.TABLE -> 6.dp
+        BlockType.CALLOUT, BlockType.CODE, BlockType.MATH, BlockType.TABLE, BlockType.IMAGE, BlockType.VIDEO -> 6.dp
         else -> 2.dp
     }
 
@@ -296,6 +296,8 @@ fun BlockRow(
                 }
 
                 BlockType.TABLE -> TableView(vm, pageId, block, font, marker, onBlockMenu)
+
+                BlockType.IMAGE, BlockType.VIDEO -> MediaBlock(vm, pageId, block, marker, onBlockMenu)
 
                 else -> TextBlock(vm, pageId, block, style, textCol, blockBg, lineDp, marker, preview, previewColor, geoms, number, onCalloutIcon)
             }
@@ -442,7 +444,8 @@ private fun EditableText(
             while (so > p && sn > p && old[so - 1] == new[sn - 1]) { so--; sn-- }
             val inserted = new.substring(p, sn)
             if (b.type != BlockType.CODE && inserted.length >= 2 &&
-                (inserted.contains('\n') || inserted.contains("$$") || Markdown.looksLikeMarkdown(inserted))
+                (inserted.contains('\n') || inserted.contains("$$") || Markdown.looksLikeMarkdown(inserted) ||
+                    (inserted.length > 10 && com.pauta.app.model.Media.fromText(inserted) != null))
             ) {
                 vm.pasteMarkdown(
                     pageId, b.id, old.substring(0, p), Marks.slice(b.marks, 0, p), inserted,

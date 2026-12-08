@@ -1,4 +1,4 @@
-const { app, BrowserWindow, shell, Menu } = require('electron');
+const { app, BrowserWindow, shell, Menu, session } = require('electron');
 const path = require('path');
 
 function createWindow() {
@@ -21,6 +21,13 @@ function createWindow() {
   win.loadFile(path.join(__dirname, 'app', 'index.html'));
   // links externos abrem no navegador
   win.webContents.setWindowOpenHandler(({ url }) => {
+    // vídeos do YouTube abrem numa janela do próprio Pauta
+    if (/^https:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//.test(url)) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: { width: 1100, height: 680, autoHideMenuBar: true, title: 'Vídeo — Pauta', backgroundColor: '#000000', icon: path.join(__dirname, 'app', 'icon.png') },
+      };
+    }
     if (/^https?:/.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
@@ -40,6 +47,17 @@ if (!single) {
     const w = BrowserWindow.getAllWindows()[0];
     if (w) { if (w.isMinimized()) w.restore(); w.focus(); }
   });
-  app.whenReady().then(createWindow);
+  app.whenReady().then(() => {
+    // O player do YouTube recusa vídeos sem "Referer" (erro 153). Como o app é aberto
+    // de um arquivo local, enviamos um Referer próprio para os endereços do YouTube.
+    session.defaultSession.webRequest.onBeforeSendHeaders(
+      { urls: ['https://www.youtube-nocookie.com/*', 'https://www.youtube.com/*', 'https://*.googlevideo.com/*'] },
+      (d, cb) => {
+        if (!d.requestHeaders.Referer || d.requestHeaders.Referer.startsWith('file:')) d.requestHeaders.Referer = 'https://pauta.app/';
+        cb({ requestHeaders: d.requestHeaders });
+      },
+    );
+    createWindow();
+  });
   app.on('window-all-closed', () => app.quit());
 }

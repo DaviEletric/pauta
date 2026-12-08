@@ -35,6 +35,7 @@ import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.QuerySnapshot
 import com.google.firebase.firestore.SetOptions
 import com.pauta.app.model.Markdown
+import com.pauta.app.model.Media
 import com.pauta.app.model.OBJ
 import com.pauta.app.model.emptyRows
 import com.pauta.app.model.isHex
@@ -70,6 +71,8 @@ val SLASH_OPTIONS = listOf(
     SlashOption(BlockType.CODE, "Código", "codigo code"),
     SlashOption(BlockType.TABLE, "Tabela", "tabela table planilha grade"),
     SlashOption(BlockType.MATH, "Equação em bloco", "equacao formula math latex bloco"),
+    SlashOption(BlockType.IMAGE, "Imagem", "imagem foto figura picture link galeria"),
+    SlashOption(BlockType.VIDEO, "Vídeo do YouTube", "video youtube filme assistir link"),
     SlashOption(BlockType.DIVIDER, "Divisor", "divisor linha separador divider"),
 )
 
@@ -113,6 +116,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val selected = mutableStateListOf<String>()
     /** Editor de equação aberto: bloco, posição da equação na linha (-1 = bloco inteiro). */
     var mathEdit by mutableStateOf<Pair<String, Int>?>(null)
+    /** Bloco de imagem/vídeo cujo link está sendo escolhido. */
+    var mediaEdit by mutableStateOf<String?>(null)
     var histVersion by mutableIntStateOf(0)
         private set
     private class Hist(val undo: ArrayDeque<Page> = ArrayDeque(), val redo: ArrayDeque<Page> = ArrayDeque(), var lastAt: Long = 0L)
@@ -656,6 +661,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ================= equações =================
 
+    /** Define o link de um bloco de imagem ou vídeo (troca o tipo se o link for do outro). */
+    fun setMedia(pageId: String, blockId: String, url: String) {
+        val u = url.trim()
+        val m = Media.fromText(u)
+        setBlock(pageId, blockId) { it.copy(type = m?.type ?: it.type, text = m?.text ?: u, marks = emptyList()) }
+    }
+
     fun setMathBlock(pageId: String, blockId: String, latex: String) = setBlock(pageId, blockId) { it.copy(text = latex.trim()) }
 
     /** Troca [s, e) por uma equação na linha e devolve a posição dela. */
@@ -714,6 +726,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         var first = b
+        val p0 = parsed[0].type
+        if (head.isBlank() && tail.isBlank() && (p0 == BlockType.IMAGE || p0 == BlockType.VIDEO)) {
+            val f = parsed.removeAt(0)
+            val after = if (parsed.isEmpty()) listOf(Block(indent = b.indent)) else parsed.map { it.copy(indent = minOf(it.indent + (if (it.type == BlockType.TEXT) 0 else b.indent), 8)) }
+            updateBlocks(pageId) { list ->
+                val i = list.indexOfFirst { it.id == blockId }
+                if (i >= 0) { list[i] = b.copy(type = f.type, text = f.text, marks = emptyList()); list.addAll(i + 1, after) }
+            }
+            editing = null
+            val last = after.last()
+            focus = if (last.type.hasText) FocusTarget(last.id, last.text.length) else null
+            return
+        }
         if (head.isBlank() && parsed[0].type.hasText) {
             val f = parsed.removeAt(0)
             first = b.copy(type = f.type, text = f.text, marks = f.marks, checked = f.checked, indent = maxOf(b.indent, f.indent))
@@ -1030,6 +1055,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         header = true, text = "", marks = emptyList())
                 }
             }
+            BlockType.IMAGE, BlockType.VIDEO -> {
+                val guess = Media.fromText(b.text.replace(OBJ.toString(), ""))
+                setBlock(pageId, blockId) { it.copy(type = type, text = guess?.text ?: "", marks = emptyList(), rows = emptyList()) }
+                editing = null
+                if (guess == null) mediaEdit = blockId
+            }
             BlockType.MATH -> {
                 val src = b.marks.firstOrNull { it.type == MarkType.MATH }?.value ?: b.text.replace(OBJ.toString(), "")
                 setBlock(pageId, blockId) { it.copy(type = BlockType.MATH, text = src, marks = emptyList()) }
@@ -1042,6 +1073,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         it.copy(type = type, text = if (src.isBlank()) "" else OBJ.toString(),
                             marks = if (src.isBlank()) emptyList() else listOf(Mark(MarkType.MATH, 0, 1, value = src)))
                     }
+                } else if (b.type == BlockType.IMAGE || b.type == BlockType.VIDEO) {
+                    setBlock(pageId, blockId) { it.copy(type = type, text = "", marks = emptyList()) }
                 } else if (b.type == BlockType.TABLE) {
                     setBlock(pageId, blockId) { it.copy(type = type, text = it.rows.flatten().joinToString(" ").trim(), rows = emptyList()) }
                 } else setBlock(pageId, blockId) { it.copy(type = type) }
@@ -1052,6 +1085,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Insere um bloco novo do tipo escolhido logo abaixo. */
     fun insertTypeAfter(pageId: String, afterId: String?, type: BlockType) {
+        if (type == BlockType.IMAGE || type == BlockType.VIDEO) {
+            val nb = Block(type = type, indent = afterId?.let { block(pageId, it)?.indent } ?: 0)
+            insertAfter(pageId, afterId, nb, focusIt = false)
+            editing = null
+            mediaEdit = nb.id
+            return
+        }
         if (type == BlockType.TABLE || type == BlockType.MATH) {
             val nb = Block(type = type, rows = if (type == BlockType.TABLE) emptyRows() else emptyList(),
                 indent = afterId?.let { block(pageId, it)?.indent } ?: 0)
@@ -1241,6 +1281,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 BlockType.CODE -> "```\n${b.text}\n```"
                 BlockType.MATH -> "$$\n${b.text}\n$$"
                 BlockType.TABLE -> Markdown.tableToMarkdown(b.rows)
+                BlockType.IMAGE -> if (b.text.startsWith("data:")) "![imagem](imagem enviada)" else "![](${b.text})"
+                BlockType.VIDEO -> b.text
                 BlockType.DIVIDER -> "---"
                 BlockType.PAGE -> "📄 " + (pages[b.pageId]?.title?.ifBlank { "Sem título" } ?: "Página")
             }
