@@ -43,6 +43,16 @@ jobs:
             git push
           fi
 
+      - name: Baixar fontes e ícones do app
+        run: |
+          mkdir -p app/src/main/res/font app/src/main/assets/lucide
+          curl -fsSL -o app/src/main/res/font/lexend.ttf "https://github.com/google/fonts/raw/main/ofl/lexend/Lexend%5Bwght%5D.ttf"
+          curl -fsSL -o app/src/main/res/font/plusjakartasans.ttf "https://github.com/google/fonts/raw/main/ofl/plusjakartasans/PlusJakartaSans%5Bwght%5D.ttf"
+          curl -fsSL -o app/src/main/res/font/montserrat.ttf "https://github.com/google/fonts/raw/main/ofl/montserrat/Montserrat%5Bwght%5D.ttf"
+          cd /tmp && npm pack lucide-static@0.460.0 --silent && tar xzf lucide-static-0.460.0.tgz
+          cp /tmp/package/icons/*.svg "$GITHUB_WORKSPACE/app/src/main/assets/lucide/"
+          ls "$GITHUB_WORKSPACE/app/src/main/assets/lucide" | wc -l
+
       - name: Iniciar a compilação da versão de PC
         if: steps.prep.outputs.desktop == '1'
         env:
