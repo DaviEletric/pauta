@@ -34,7 +34,8 @@ const ALIASES = {
   'indent-increase': ['list-indent-increase', 'indent'], 'indent-decrease': ['list-indent-decrease', 'outdent'],
   'square-check': ['check-square', 'square-check-big'], house: ['home'], ellipsis: ['more-horizontal'], radical: ['square-radical', 'sigma'],
   'grip-vertical': ['grip'], baseline: ['type'], 'move-vertical': ['arrow-up-down'], 'smile-plus': ['smile'], 'cloud-off': ['cloud'],
-  files: ['file-text'], 'chevrons-up-down': ['chevron-down'], 'clipboard-copy': ['copy'], 'undo-2': ['undo'], pipette: ['palette'],
+  files: ['file-text'], 'chevrons-up-down': ['chevron-down'], 'redo-2': ['redo'], table: ['grid-3x3', 'sheet'],
+  'arrow-up-to-line': ['arrow-up'], 'arrow-down-to-line': ['arrow-down'], 'arrow-left-to-line': ['arrow-left'], 'arrow-right-to-line': ['arrow-right'], 'clipboard-copy': ['copy'], 'undo-2': ['undo'], pipette: ['palette'],
 };
 function iconNode(name) {
   const n = icons[pascal(name)];
@@ -85,12 +86,14 @@ const TYPES = {
   CALLOUT: ['Destaque', 'Escreva um destaque', 'lightbulb', 'destaque callout aviso'],
   CODE: ['Código', 'Código', 'code', 'codigo code'],
   MATH: ['Equação em bloco', 'Equação', 'sigma', 'equacao formula math latex katex bloco'],
+  TABLE: ['Tabela', '', 'table', 'tabela table planilha grade'],
   DIVIDER: ['Divisor', '', 'minus', 'divisor linha separador'],
 };
-const TYPE_ORDER = ['TEXT', 'H1', 'H2', 'H3', 'TODO', 'BULLET', 'NUMBERED', 'TOGGLE', 'PAGE', 'QUOTE', 'CALLOUT', 'CODE', 'MATH', 'DIVIDER'];
+const TYPE_ORDER = ['TEXT', 'H1', 'H2', 'H3', 'TODO', 'BULLET', 'NUMBERED', 'TOGGLE', 'PAGE', 'TABLE', 'QUOTE', 'CALLOUT', 'CODE', 'MATH', 'DIVIDER'];
 const SLASH_EXTRA = [['INLINE_MATH', 'Equação na linha', 'radical', 'equacao inline linha formula math latex']];
 const KEEPS = new Set(['BULLET', 'NUMBERED', 'TODO', 'TOGGLE']);
-const hasText = (t) => t !== 'DIVIDER' && t !== 'PAGE' && t !== 'MATH';
+const hasText = (t) => t !== 'DIVIDER' && t !== 'PAGE' && t !== 'MATH' && t !== 'TABLE';
+const emptyRows = (r = 3, c = 3) => Array.from({ length: r }, () => Array.from({ length: c }, () => ''));
 const OBJ = '\uFFFC'; // caractere que representa uma equação na linha
 
 const HL = [
@@ -165,6 +168,12 @@ function fixPage(p) {
     const nb = newBlock(b);
     nb.text = nb.text || ''; nb.bg = nb.bg || ''; nb.color = nb.color || ''; nb.emoji = nb.emoji || '';
     nb.marks = (nb.marks || []).filter((m) => m && m.e > m.s && m.s >= 0 && m.e <= nb.text.length);
+    if (nb.type === 'TABLE') {
+      nb.rows = Array.isArray(nb.rows) && nb.rows.length ? nb.rows.map((r) => (Array.isArray(r) ? r : []).map((c) => String(c ?? ''))) : emptyRows();
+      const w = Math.max(1, ...nb.rows.map((r) => r.length));
+      nb.rows.forEach((r) => { while (r.length < w) r.push(''); });
+      nb.header = nb.header !== false;
+    }
     return nb;
   });
   if (!p.blocks.length) p.blocks = [newBlock()];
@@ -181,7 +190,76 @@ function scheduleSave() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => { localStorage.setItem('pauta.pages', JSON.stringify(Object.values(S.pages))); pushChanges(); }, 500);
 }
-function touch(p) { p.updatedAt = now(); scheduleSave(); }
+function touch(p) { p.updatedAt = now(); scheduleSave(); recordChange(p); }
+
+// ---------- desfazer / refazer (histórico por página) ----------
+const H = {};
+const snapOf = (p) => JSON.stringify({ title: p.title, icon: p.icon, cover: p.cover, coverUrl: p.coverUrl, coverY: p.coverY, font: p.font, blocks: p.blocks });
+function hist(p) { if (!H[p.id]) H[p.id] = { undo: [], redo: [], base: snapOf(p), focus: null, timer: null }; return H[p.id]; }
+function caretInfo() {
+  const ae = document.activeElement; const bl = ae && ae.closest && ae.closest('.block');
+  if (bl && ae.classList.contains('text')) return [bl.dataset.id, caretOf(bl.dataset.id)];
+  return null;
+}
+function recordChange(p) {
+  const h = hist(p);
+  if (!h.timer) h.focus = caretInfo();
+  clearTimeout(h.timer);
+  h.timer = setTimeout(() => commitHist(p), 700);
+}
+function commitHist(p) {
+  const h = hist(p); clearTimeout(h.timer); h.timer = null;
+  const cur = snapOf(p);
+  if (cur === h.base) return;
+  h.undo.push({ state: h.base, focus: h.focus });
+  if (h.undo.length > 300) h.undo.shift();
+  h.redo = []; h.base = cur; h.focus = null;
+  updateUndoButtons();
+}
+function resetHist(id) { delete H[id]; }
+function restoreSnap(p, state, focus) {
+  Object.assign(p, JSON.parse(state));
+  p.updatedAt = now(); scheduleSave();
+  S.sel.clear();
+  if (focus && p.blocks.some((b) => b.id === focus[0] && hasText(b.type))) S.focusAfter = focus;
+  renderAll();
+}
+function undo() {
+  const p = P(); if (!p || S.view.home) return;
+  const h = hist(p); commitHist(p);
+  const e = h.undo.pop();
+  if (!e) { toast('Nada para desfazer'); return; }
+  h.redo.push({ state: h.base, focus: caretInfo() });
+  h.base = e.state;
+  restoreSnap(p, e.state, e.focus);
+  updateUndoButtons();
+}
+function redo() {
+  const p = P(); if (!p || S.view.home) return;
+  const h = hist(p); commitHist(p);
+  const e = h.redo.pop();
+  if (!e) { toast('Nada para refazer'); return; }
+  h.undo.push({ state: h.base, focus: caretInfo() });
+  h.base = e.state;
+  restoreSnap(p, e.state, e.focus);
+  updateUndoButtons();
+}
+function updateUndoButtons() {
+  const p = P(); const h = p && H[p.id];
+  const u = document.querySelector('[data-undo]'); const r = document.querySelector('[data-redo]');
+  if (u) u.classList.toggle('off', !(h && (h.undo.length || h.timer)));
+  if (r) r.classList.toggle('off', !(h && h.redo.length));
+}
+document.addEventListener('keydown', (e) => {
+  const ctrl = e.ctrlKey || e.metaKey; if (!ctrl || e.altKey) return;
+  const k = e.key.toLowerCase();
+  if (k !== 'z' && k !== 'y') return;
+  const ae = document.activeElement;
+  if (ae && /INPUT|TEXTAREA/.test(ae.tagName)) return; // campos de busca e fórmulas usam o desfazer normal
+  if (!P() || S.view.home || !$('#overlay').hidden) return;
+  e.preventDefault(); e.stopPropagation();
+  if (k === 'y' || (k === 'z' && e.shiftKey)) redo(); else undo();
+}, true);
 window.addEventListener('beforeunload', () => { localStorage.setItem('pauta.pages', JSON.stringify(Object.values(S.pages))); pushChanges(); });
 
 function createWelcome() {
@@ -564,6 +642,12 @@ function convert(id, type) {
     b.type = 'PAGE'; b.pageId = cid; b.text = ''; b.marks = [];
     touch(p); openPage(cid); setTimeout(() => focusTitle(), 30); return;
   }
+  if (type === 'TABLE') {
+    const first = b.text.replace(new RegExp(OBJ, 'g'), '');
+    b.type = 'TABLE'; b.rows = emptyRows(); b.rows[0][0] = first; b.header = true; b.text = ''; b.marks = [];
+    touch(p); S.focusCell = [id, 0, first ? 1 : 0]; renderPage(); return;
+  }
+  if (b.type === 'TABLE') { b.text = (b.rows || []).map((r) => r.join(' ')).join(' ').trim(); b.marks = []; delete b.rows; }
   if (type === 'MATH') {
     const src = b.marks.find((m) => m.t === 'MATH')?.v || b.text.replace(new RegExp(OBJ, 'g'), '');
     b.type = 'MATH'; b.text = src; b.marks = [];
@@ -577,6 +661,7 @@ function convert(id, type) {
 function insertTypeAfter(afterId, type) {
   const ind = afterId && blk(afterId) ? blk(afterId).indent : 0;
   if (type === 'MATH') { const nb = newBlock({ type: 'MATH', indent: ind }); insertAfter(afterId, nb, false); setTimeout(() => openEquationBlock(nb.id), 30); return; }
+  if (type === 'TABLE') { const nb = newBlock({ type: 'TABLE', indent: ind, rows: emptyRows(), header: true }); S.focusCell = [nb.id, 0, 0]; insertAfter(afterId, nb, false); return; }
   if (type === 'INLINE_MATH') { const nb = newBlock({ indent: ind }); insertAfter(afterId, nb); setTimeout(() => insertInlineMath(nb.id), 30); return; }
   const nb = newBlock({ type: type === 'PAGE' || type === 'DIVIDER' ? 'TEXT' : type, indent: ind });
   insertAfter(afterId, nb, type !== 'PAGE' && type !== 'DIVIDER');
@@ -733,6 +818,9 @@ function renderTop() {
     const a = document.createElement('a'); a.innerHTML = `${pageIcon(p, 15)}<span>${esc(titleOf(p))}</span>`; a.onclick = () => openPage(p.id); c.appendChild(a);
     if (i < arr.length - 1) c.insertAdjacentHTML('beforeend', '<span class="slash">/</span>');
   });
+  const ub = document.createElement('button'); ub.className = 'tbtn icon'; ub.dataset.undo = '1'; ub.title = 'Desfazer (Ctrl+Z)'; ub.innerHTML = ic('undo-2', 17); ub.onclick = undo; tb.appendChild(ub);
+  const rb = document.createElement('button'); rb.className = 'tbtn icon'; rb.dataset.redo = '1'; rb.title = 'Refazer (Ctrl+Y)'; rb.innerHTML = ic('redo-2', 17); rb.onclick = redo; tb.appendChild(rb);
+  setTimeout(updateUndoButtons, 0);
   const mk = document.createElement('button');
   mk.className = 'tbtn' + (S.marker ? ' on' : '');
   mk.innerHTML = `${ic('highlighter', 16)}<span class="sw" style="background:${currentMarkerCss()}"></span>Marca-texto`;
@@ -792,6 +880,9 @@ function renderBlock(b, num) {
     const t = S.pages[b.pageId];
     d.innerHTML = gut + `<div class="pagelink ${!t || t.trashed ? 'gone' : ''}">${pageIcon(t, 18)} <span class="t">${esc(titleOf(t))}${!t || t.trashed ? ' (na lixeira)' : ''}</span></div>`;
     d.querySelector('.pagelink').onclick = () => { if (!S.marker && t && !t.trashed) openPage(t.id); };
+  } else if (b.type === 'TABLE') {
+    d.innerHTML = gut;
+    d.appendChild(renderTable(b));
   } else if (b.type === 'MATH') {
     d.innerHTML = gut + `<div class="eq ${b.text ? '' : 'empty'}">${b.text ? tex(b.text, true) : `${ic('sigma', 18)} Adicionar uma equação`}</div>`;
     d.querySelector('.eq').onclick = () => { if (!S.marker) openEquationBlock(b.id); };
@@ -813,6 +904,83 @@ function renderBlock(b, num) {
   d.querySelector('.g-add').onclick = () => { insertTypeAfter(b.id, 'TEXT'); };
   d.querySelector('.g-grip').addEventListener('pointerdown', (e) => gripDown(e, b.id));
   return d;
+}
+
+// ====================================================================
+// Tabelas
+// ====================================================================
+function renderTable(b) {
+  const wrap = document.createElement('div'); wrap.className = 'tbl-wrap';
+  const rows = b.rows; const cols = rows[0].length;
+  wrap.innerHTML = `<div class="tbl-scroll"><table class="tbl ${b.header ? 'hdr' : ''}"><tbody>${rows.map((r, ri) => `<tr>${r.map((c, ci) =>
+    `<td><div class="cell" contenteditable="${S.marker ? 'false' : 'true'}" spellcheck="true" data-r="${ri}" data-c="${ci}">${esc(c)}</div></td>`).join('')}</tr>`).join('')}</tbody></table>` +
+    `<button class="tbl-add col" title="Adicionar coluna">${ic('plus', 14)}</button></div>` +
+    `<button class="tbl-add row" title="Adicionar linha">${ic('plus', 14)}</button>`;
+  const p = P();
+  const focusCell = (r, c) => { S.focusCell = [b.id, r, c]; renderPage(); };
+  wrap.querySelector('.tbl-add.col').onclick = () => { rows.forEach((r) => r.push('')); touch(p); focusCell(0, cols); };
+  wrap.querySelector('.tbl-add.row').onclick = () => { rows.push(Array.from({ length: cols }, () => '')); touch(p); focusCell(rows.length - 1, 0); };
+  wrap.querySelectorAll('.cell').forEach((cell) => {
+    const r = +cell.dataset.r; const c = +cell.dataset.c;
+    cell.addEventListener('input', () => { rows[r][c] = readText(cell).replace(/\n/g, ' '); touch(p); });
+    cell.addEventListener('focus', () => { if (S.sel.size) { S.sel.clear(); refreshSelectionClasses(); } });
+    cell.addEventListener('keydown', (e) => {
+      const last = r === rows.length - 1 && c === cols - 1;
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        if (e.shiftKey) { if (c > 0) focusCellEl(b.id, r, c - 1); else if (r > 0) focusCellEl(b.id, r - 1, cols - 1); return; }
+        if (last) { rows.push(Array.from({ length: cols }, () => '')); touch(p); focusCell(r + 1, 0); } else if (c < cols - 1) focusCellEl(b.id, r, c + 1); else focusCellEl(b.id, r + 1, 0);
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (e.ctrlKey || e.metaKey) { const i = bIndex(b.id); const nb = newBlock({ indent: b.indent }); p.blocks.splice(i + 1, 0, nb); touch(p); S.focusAfter = [nb.id, 0]; renderPage(); return; }
+        if (r === rows.length - 1) { rows.push(Array.from({ length: cols }, () => '')); touch(p); focusCell(r + 1, c); } else focusCellEl(b.id, r + 1, c);
+        return;
+      }
+      if (e.key === 'ArrowUp' && r > 0) { e.preventDefault(); focusCellEl(b.id, r - 1, c); return; }
+      if (e.key === 'ArrowDown' && r < rows.length - 1) { e.preventDefault(); focusCellEl(b.id, r + 1, c); return; }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cell.blur(); S.sel = new Set([b.id]); refreshSelectionClasses(); }
+    });
+    cell.addEventListener('paste', (e) => {
+      e.preventDefault();
+      const txt = (e.clipboardData.getData('text/plain') || '').replace(/\r/g, '').replace(/\n$/, '');
+      if (!txt.includes('\t') && !txt.includes('\n')) { document.execCommand('insertText', false, txt); return; }
+      // colar várias células (do Excel / Planilhas Google)
+      const grid = txt.split('\n').map((l) => l.split('\t'));
+      grid.forEach((line, i) => line.forEach((v, j) => {
+        while (rows.length <= r + i) rows.push(Array.from({ length: rows[0].length }, () => ''));
+        while (rows[0].length <= c + j) rows.forEach((row) => row.push(''));
+        rows[r + i][c + j] = v.trim();
+      }));
+      touch(p); focusCell(r, c);
+    });
+    cell.addEventListener('contextmenu', (e) => { e.preventDefault(); tableMenu(b.id, r, c, { left: e.clientX, top: e.clientY, bottom: e.clientY }); });
+  });
+  return wrap;
+}
+function focusCellEl(id, r, c) {
+  const el = document.querySelector(`.block[data-id="${id}"] .cell[data-r="${r}"][data-c="${c}"]`);
+  if (!el) return;
+  el.focus(); const rg = document.createRange(); rg.selectNodeContents(el); rg.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(rg);
+}
+function tableMenu(id, r, c, rect) {
+  const b = blk(id); if (!b) return; const rows = b.rows; const p = P();
+  const done = (fr = r, fc = c) => { touch(p); S.focusCell = [id, Math.max(0, Math.min(fr, rows.length - 1)), Math.max(0, Math.min(fc, rows[0].length - 1))]; renderPage(); };
+  popup('<div class="lbl">Tabela</div>' +
+    mi('ra', 'arrow-up-to-line', 'Inserir linha acima') + mi('rb', 'arrow-down-to-line', 'Inserir linha abaixo') +
+    mi('cl', 'arrow-left-to-line', 'Inserir coluna à esquerda') + mi('cr', 'arrow-right-to-line', 'Inserir coluna à direita') +
+    mi('hd', 'heading', b.header ? 'Primeira linha comum' : 'Primeira linha como cabeçalho') + '<div class="sep"></div>' +
+    mi('dr', 'trash-2', 'Excluir linha', '', 'danger') + mi('dc', 'trash-2', 'Excluir coluna', '', 'danger') + mi('dt', 'trash-2', 'Excluir tabela', '', 'danger'), rect, (m) => items(m, {
+    ra: () => { rows.splice(r, 0, rows[0].map(() => '')); done(r, c); },
+    rb: () => { rows.splice(r + 1, 0, rows[0].map(() => '')); done(r + 1, c); },
+    cl: () => { rows.forEach((row) => row.splice(c, 0, '')); done(r, c); },
+    cr: () => { rows.forEach((row) => row.splice(c + 1, 0, '')); done(r, c + 1); },
+    hd: () => { b.header = !b.header; done(); },
+    dr: () => { if (rows.length > 1) { rows.splice(r, 1); done(r - 1, c); } else deleteBlock(id); },
+    dc: () => { if (rows[0].length > 1) { rows.forEach((row) => row.splice(c, 1)); done(r, c - 1); } else deleteBlock(id); },
+    dt: () => deleteBlock(id),
+  }));
 }
 
 function coverStyle(p) {
@@ -853,6 +1021,7 @@ function renderPage() {
   document.body.classList.toggle('marker-mode', S.marker);
   const p = P();
   if (S.view.home || !p || p.trashed) { if (!S.view.home) S.view = { home: true }; renderHome(pg); return; }
+  hist(p); // guarda o estado inicial para o desfazer
   if (hasCover(p)) {
     const cv = document.createElement('div'); cv.className = 'cover'; cv.setAttribute('style', coverStyle(p));
     cv.innerHTML = `<div class="cover-btns"><button data-ch>${ic('image', 14)} Trocar capa</button>${p.coverUrl && !isHex(p.coverUrl) ? `<button data-rp>${ic('move-vertical', 14)} Reposicionar</button>` : ''}</div>`;
@@ -897,6 +1066,8 @@ function renderPage() {
   pg.appendChild(docEl);
   sc.scrollTop = keep;
   if (S.focusAfter) { const [id, off] = S.focusAfter; S.focusAfter = null; focusBlock(id, off); }
+  if (S.focusCell) { const [id, r, c] = S.focusCell; S.focusCell = null; focusCellEl(id, r, c); }
+  updateUndoButtons();
 }
 function refreshSelectionClasses() {
   document.querySelectorAll('#page .block').forEach((el) => el.classList.toggle('selected', S.sel.has(el.dataset.id)));
@@ -1097,6 +1268,7 @@ function parseInline(src) {
   return { text, marks: M.normalize(marks.filter((x) => x.e > x.s)) };
 }
 function looksLikeMarkdown(t) {
+  if (/(^|\n)\s*\|.*\|\s*\n\s*\|[\s:|-]+\|/.test(t)) return true;
   return /(^|\n)\s{0,3}(#{1,6}\s|[-*+]\s+\S|\d+[.)]\s+\S|>\s?\S|```|\$\$|-\s\[[ xX]\]|---\s*(\n|$))/.test(t) || /\*\*[^*\n]+\*\*/.test(t);
 }
 function parseMarkdown(src) {
@@ -1131,7 +1303,16 @@ function parseMarkdown(src) {
       const r = parseInline(q.join('\n'));
       out.push(newBlock({ type: 'QUOTE', text: r.text, marks: r.marks })); continue;
     }
-    if (type === 'TEXT' && /^\|.*\|$/.test(line)) { if (/^\|[\s:|-]+\|$/.test(line)) { i++; continue; } body = line.slice(1, -1).split('|').map((x) => x.trim()).join('  •  '); }
+    if (type === 'TEXT' && /^\|.*\|\s*$/.test(line)) {
+      const tl = [];
+      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) tl.push(lines[i++].trim());
+      const isSep = (l) => /^\|[\s:|-]+\|$/.test(l);
+      const header = tl.length > 1 && isSep(tl[1]);
+      const rows = tl.filter((l) => !isSep(l)).map((l) => l.slice(1, -1).split('|').map((x) => x.trim().replace(/\*\*/g, '')));
+      const w = Math.max(...rows.map((r) => r.length)); rows.forEach((r) => { while (r.length < w) r.push(''); });
+      out.push(newBlock({ type: 'TABLE', rows, header }));
+      continue;
+    }
     const r = parseInline(body);
     out.push(newBlock({ type, text: r.text, marks: r.marks, checked, indent: type === 'TEXT' ? 0 : ind }));
     i++;
@@ -1189,7 +1370,14 @@ function parseHTML(html) {
         continue;
       }
       if (tag === 'BLOCKQUOTE') { const r = inlineOf(n); if (r.text) out.push(newBlock({ type: 'QUOTE', text: r.text, marks: r.marks })); continue; }
-      if (tag === 'TABLE') { n.querySelectorAll('tr').forEach((tr) => { const cells = [...tr.children].map((c) => c.textContent.trim()); if (cells.some(Boolean)) out.push(newBlock({ text: cells.join('  •  ') })); }); continue; }
+      if (tag === 'TABLE') {
+        const rows = [...n.querySelectorAll('tr')].map((tr) => [...tr.children].map((c) => c.textContent.replace(/\s+/g, ' ').trim())).filter((r) => r.some(Boolean));
+        if (rows.length) {
+          const w = Math.max(...rows.map((r) => r.length)); rows.forEach((r) => { while (r.length < w) r.push(''); });
+          out.push(newBlock({ type: 'TABLE', rows, header: !!n.querySelector('th') }));
+        }
+        continue;
+      }
       const hasBlockKids = [...n.children].some((c) => BLOCK.test(c.tagName));
       if (hasBlockKids) { walkBlocks(n, depth, listType); continue; }
       const r = inlineOf(n);
@@ -1629,7 +1817,7 @@ document.addEventListener('pointerdown', (e) => {
     const from = (fromEl && fromEl.dataset.id) || S.selAnchor || (S.sel.size ? [...S.sel][0] : null);
     if (from) { e.preventDefault(); ae && ae.blur && ae.blur(); S.selAnchor = from; selectRange(from, blockEl.dataset.id); return; }
   }
-  if (e.target.closest('.text, .title, button, input, textarea, .gut, .cover, .page-icon, .head-btns, .eq, .pagelink, .check, .tog, .emo, a')) return;
+  if (e.target.closest('.text, .title, button, input, textarea, .gut, .cover, .page-icon, .head-btns, .eq, .pagelink, .check, .tog, .emo, a, .tbl-wrap')) return;
   marquee.on = true; marquee.moved = false; marquee.x0 = e.clientX; marquee.y0 = e.clientY + $('#scroller').scrollTop;
 });
 document.addEventListener('pointermove', (e) => {
@@ -1727,10 +1915,16 @@ function blocksToMarkdown(list) {
     const L = {
       TEXT: t, H1: '# ' + t, H2: '## ' + t, H3: '### ' + t, BULLET: '- ' + t, NUMBERED: `${n}. ${t}`,
       TODO: (b.checked ? '- [x] ' : '- [ ] ') + t, TOGGLE: '- ' + t, QUOTE: '> ' + t, CALLOUT: '> ' + t,
-      CODE: '```\n' + b.text + '\n```', MATH: '$$\n' + b.text + '\n$$', DIVIDER: '---', PAGE: '[' + titleOf(S.pages[b.pageId]) + ']',
+      CODE: '```\n' + b.text + '\n```', MATH: '$$\n' + b.text + '\n$$', DIVIDER: '---', TABLE: tableToMarkdown(b), PAGE: '[' + titleOf(S.pages[b.pageId]) + ']',
     }[b.type] ?? t;
     return pad + L;
   }).join('\n');
+}
+function tableToMarkdown(b) {
+  const rows = b.rows || []; if (!rows.length) return '';
+  const line = (r) => '| ' + r.map((c) => c.replace(/\|/g, '\\|')).join(' | ') + ' |';
+  const out = [line(rows[0]), '| ' + rows[0].map(() => '---').join(' | ') + ' |', ...rows.slice(1).map(line)];
+  return out.join('\n');
 }
 function inlineToMarkdown(b) {
   const text = b.text; if (!text) return '';
@@ -2094,7 +2288,7 @@ function applyRemote(snap) {
     pushed[d.id] = Math.max(pushed[d.id] || 0, upd);
     const local = S.pages[d.id];
     if (data.deleted) { if (local && local.updatedAt <= upd) { delete S.pages[d.id]; changed = true; } return; }
-    if (!local || upd > local.updatedAt) { try { S.pages[d.id] = fixPage(JSON.parse(data.data)); changed = true; changedIds.push(d.id); } catch (e) { console.warn(e); } }
+    if (!local || upd > local.updatedAt) { try { S.pages[d.id] = fixPage(JSON.parse(data.data)); resetHist(d.id); changed = true; changedIds.push(d.id); } catch (e) { console.warn(e); } }
   });
   if (!firstSnap && snap.docs.length) {
     const wid = prefs.welcomeId; const w = wid && S.pages[wid];

@@ -69,6 +69,12 @@ class Store(private val file: File) {
         put("emoji", b.emoji)
         put("bg", b.bg ?: "")
         put("color", b.color ?: "")
+        if (b.type == BlockType.TABLE) {
+            val rows = JSONArray()
+            b.rows.forEach { r -> val a = JSONArray(); r.forEach { a.put(it) }; rows.put(a) }
+            put("rows", rows)
+            put("header", b.header)
+        }
         val marks = JSONArray()
         b.marks.forEach { m ->
             marks.put(JSONObject().apply {
@@ -129,6 +135,16 @@ class Store(private val file: File) {
             emoji = o.optString("emoji", "💡").ifEmpty { "💡" },
             bg = if (o.isNull("bg")) null else o.optString("bg").ifEmpty { null },
             color = if (o.isNull("color")) null else o.optString("color").ifEmpty { null },
+            rows = o.optJSONArray("rows")?.let { arr ->
+                (0 until arr.length()).map { i ->
+                    val r = arr.optJSONArray(i) ?: JSONArray()
+                    (0 until r.length()).map { j -> r.optString(j) }
+                }
+            }?.let { rows ->
+                val w = rows.maxOfOrNull { it.size } ?: 0
+                rows.map { r -> r + List(maxOf(0, w - r.size)) { "" } }
+            } ?: emptyList(),
+            header = o.optBoolean("header", true),
         )
     }
 }

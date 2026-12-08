@@ -64,4 +64,9 @@ dependencies {
     implementation(platform("com.google.firebase:firebase-bom:33.5.1"))
     implementation("com.google.firebase:firebase-auth")
     implementation("com.google.firebase:firebase-firestore")
+
+    // imagens por link (capa e ícone), ícones Lucide em SVG e fórmulas LaTeX
+    implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("com.caverock:androidsvg-aar:1.4")
+    implementation("ru.noties:jlatexmath-android:0.2.0")
 }

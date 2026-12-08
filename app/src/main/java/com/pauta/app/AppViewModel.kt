@@ -33,6 +33,11 @@ import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.QuerySnapshot
+import com.google.firebase.firestore.SetOptions
+import com.pauta.app.model.Markdown
+import com.pauta.app.model.OBJ
+import com.pauta.app.model.emptyRows
+import com.pauta.app.model.isHex
 import org.json.JSONObject
 import java.text.Normalizer
 
@@ -63,6 +68,8 @@ val SLASH_OPTIONS = listOf(
     SlashOption(BlockType.QUOTE, "Citação", "citacao quote"),
     SlashOption(BlockType.CALLOUT, "Destaque", "destaque callout aviso caixa"),
     SlashOption(BlockType.CODE, "Código", "codigo code"),
+    SlashOption(BlockType.TABLE, "Tabela", "tabela table planilha grade"),
+    SlashOption(BlockType.MATH, "Equação em bloco", "equacao formula math latex bloco"),
     SlashOption(BlockType.DIVIDER, "Divisor", "divisor linha separador divider"),
 )
 
@@ -97,6 +104,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private var saveJob: Job? = null
 
+    // ---------- igual ao PC: fonte, paleta, seleção, equações, desfazer ----------
+    var appFont by mutableIntStateOf(prefs.getInt("appFont", 0))
+        private set
+    val palette = mutableStateListOf<String>()
+    var markerHex by mutableStateOf(prefs.getString("markerHex", "") ?: "")
+        private set
+    val selected = mutableStateListOf<String>()
+    /** Editor de equação aberto: bloco, posição da equação na linha (-1 = bloco inteiro). */
+    var mathEdit by mutableStateOf<Pair<String, Int>?>(null)
+    var histVersion by mutableIntStateOf(0)
+        private set
+    private class Hist(val undo: ArrayDeque<Page> = ArrayDeque(), val redo: ArrayDeque<Page> = ArrayDeque(), var lastAt: Long = 0L)
+    private val hist = HashMap<String, Hist>()
+    private var restoring = false
+    private var metaListener: ListenerRegistration? = null
+
     // ---------- conta e nuvem (Firebase) ----------
     private val firebaseReady: Boolean = runCatching {
         if (FirebaseApp.getApps(app).isEmpty()) {
@@ -130,6 +153,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         prefs.getString("recents", "")!!.split(',').filter { it.isNotBlank() }.forEach { recents.add(it) }
         if (pages.isEmpty()) createWelcome()
         prefs.getString("pendingDeletes", "")!!.split(',').filter { it.isNotBlank() }.forEach { pendingDeletes.add(it) }
+        prefs.getString("palette", "")!!.split(',').filter { isHex(it) }.forEach { palette.add(it) }
         val user = auth?.currentUser
         if (user != null) {
             userEmail = user.email
@@ -204,6 +228,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         pushChanges()
         listener?.remove()
         listener = null
+        metaListener?.remove()
+        metaListener = null
         auth?.signOut()
         userEmail = null
         firstSnapshotDone = false
@@ -218,6 +244,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun startSync(uid: String) {
         if (db == null) return
+        listenPalette(uid)
         listener?.remove()
         firstSnapshotDone = false
         syncStatus = "Sincronizando…"
@@ -254,6 +281,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val json = doc.getString("data") ?: continue
                 val p = runCatching { store.pageFrom(JSONObject(json)) }.getOrNull() ?: continue
                 pages[p.id] = p
+                hist.remove(p.id)
                 changed = true
             }
         }
@@ -369,6 +397,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun chooseMarker(color: Int) {
         eraser = false
+        markerHex = ""
+        prefs.edit().putString("markerHex", "").apply()
         markerColor = color
         prefs.edit().putInt("markerColor", color).apply()
     }
@@ -422,9 +452,330 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun updatePage(id: String, f: (Page) -> Page) {
         val p = pages[id] ?: return
+        record(p)
         pages[id] = f(p).copy(updatedAt = System.currentTimeMillis())
         scheduleSave()
     }
+
+    // ================= desfazer / refazer =================
+
+    private fun record(old: Page) {
+        if (restoring) return
+        val h = hist.getOrPut(old.id) { Hist() }
+        val t = System.currentTimeMillis()
+        if (t - h.lastAt > 700 || h.undo.isEmpty()) {
+            h.undo.addLast(old)
+            if (h.undo.size > 200) h.undo.removeFirst()
+            histVersion++
+        }
+        h.lastAt = t
+        if (h.redo.isNotEmpty()) { h.redo.clear(); histVersion++ }
+    }
+
+    fun canUndo(pageId: String): Boolean = histVersion >= 0 && hist[pageId]?.undo?.isNotEmpty() == true
+    fun canRedo(pageId: String): Boolean = histVersion >= 0 && hist[pageId]?.redo?.isNotEmpty() == true
+
+    private fun restore(pageId: String, target: Page) {
+        restoring = true
+        pages[pageId] = target.copy(updatedAt = System.currentTimeMillis())
+        restoring = false
+        focus = null; slash = null; selected.clear()
+        scheduleSave()
+        histVersion++
+    }
+
+    fun undo(pageId: String) {
+        val h = hist[pageId] ?: return
+        val prev = h.undo.removeLastOrNull() ?: return
+        val cur = pages[pageId] ?: return
+        h.redo.addLast(cur); h.lastAt = 0L
+        restore(pageId, prev)
+    }
+
+    fun redo(pageId: String) {
+        val h = hist[pageId] ?: return
+        val next = h.redo.removeLastOrNull() ?: return
+        val cur = pages[pageId] ?: return
+        h.undo.addLast(cur); h.lastAt = 0L
+        restore(pageId, next)
+    }
+
+    // ================= fonte, paleta e marca-texto =================
+
+    fun setAppFontIndex(i: Int) { appFont = i; prefs.edit().putInt("appFont", i).apply() }
+
+    fun addPalette(hex: String) {
+        val h = hex.lowercase()
+        if (!isHex(h) || h in palette) return
+        palette.add(h); savePalette()
+    }
+
+    fun removePalette(hex: String) { palette.remove(hex); savePalette() }
+
+    private fun savePalette() {
+        prefs.edit().putString("palette", palette.joinToString(",")).apply()
+        pushPalette()
+    }
+
+    private fun pushPalette() {
+        val uid = auth?.currentUser?.uid ?: return
+        val firestore = db ?: return
+        firestore.collection("users").document(uid).collection("meta").document("settings")
+            .set(mapOf("palette" to palette.toList(), "updatedAt" to System.currentTimeMillis()), SetOptions.merge())
+    }
+
+    private fun listenPalette(uid: String) {
+        val firestore = db ?: return
+        metaListener?.remove()
+        metaListener = firestore.collection("users").document(uid).collection("meta").document("settings")
+            .addSnapshotListener { d, _ ->
+                val remote = (d?.get("palette") as? List<*>)?.filterIsInstance<String>()?.filter { isHex(it) } ?: emptyList()
+                val merged = (palette.toList() + remote).distinct()
+                if (merged != palette.toList()) {
+                    palette.clear(); palette.addAll(merged)
+                    prefs.edit().putString("palette", palette.joinToString(",")).apply()
+                }
+                if (merged.size != remote.size) pushPalette()
+            }
+    }
+
+    fun chooseMarkerHex(hex: String) {
+        eraser = false
+        markerHex = hex
+        prefs.edit().putString("markerHex", hex).apply()
+    }
+
+    // ================= seleção de vários blocos =================
+
+    fun toggleSelect(id: String) { if (id in selected) selected.remove(id) else selected.add(id) }
+    fun clearSelection() { selected.clear() }
+
+    private fun ordered(pageId: String, ids: Collection<String>): List<String> {
+        val set = ids.toSet()
+        return pages[pageId]?.blocks?.filter { it.id in set }?.map { it.id } ?: emptyList()
+    }
+
+    fun withChildren(pageId: String, id: String): List<String> {
+        val bl = pages[pageId]?.blocks ?: return emptyList()
+        val i = bl.indexOfFirst { it.id == id }
+        if (i < 0) return emptyList()
+        val out = arrayListOf(id)
+        var k = i + 1
+        while (k < bl.size && bl[k].indent > bl[i].indent) { out.add(bl[k].id); k++ }
+        return out
+    }
+
+    /** Move um grupo de blocos para antes de beforeId (null = fim). */
+    fun moveGroup(pageId: String, ids: List<String>, beforeId: String?) {
+        val set = ids.toSet()
+        if (beforeId != null && beforeId in set) return
+        updateBlocks(pageId) { list ->
+            val moving = list.filter { it.id in set }
+            if (moving.isEmpty()) return@updateBlocks
+            val rest = list.filterNot { it.id in set }.toMutableList()
+            var at = if (beforeId == null) rest.size else rest.indexOfFirst { it.id == beforeId }
+            if (at < 0) at = rest.size
+            val prev = rest.getOrNull(at - 1)
+            val maxInd = if (prev == null) 0 else prev.indent + 1
+            val d = minOf(moving[0].indent, maxInd) - moving[0].indent
+            rest.addAll(at, moving.map { it.copy(indent = maxOf(0, it.indent + d)) })
+            list.clear(); list.addAll(rest)
+        }
+    }
+
+    fun deleteBlocks(pageId: String, ids: Collection<String>) {
+        val set = ids.toSet()
+        pages[pageId]?.blocks?.filter { it.id in set && it.type == BlockType.PAGE && it.pageId != null }?.forEach { trashPage(it.pageId!!) }
+        updateBlocks(pageId) { list -> list.removeAll { it.id in set } }
+        selected.clear()
+    }
+
+    fun duplicateBlocks(pageId: String, ids: Collection<String>) {
+        val ord = ordered(pageId, ids)
+        if (ord.isEmpty()) return
+        val copies = ord.mapNotNull { block(pageId, it) }.filter { it.type != BlockType.PAGE }.map { it.copy(id = newId()) }
+        updateBlocks(pageId) { list ->
+            val at = list.indexOfFirst { it.id == ord.last() } + 1
+            list.addAll(at, copies)
+        }
+        selected.clear(); selected.addAll(copies.map { it.id })
+    }
+
+    fun indentBlocks(pageId: String, ids: Collection<String>, delta: Int) = ordered(pageId, ids).forEach { indent(pageId, it, delta) }
+
+    fun moveSelected(pageId: String, dir: Int) {
+        val ids = ordered(pageId, selected)
+        if (ids.isEmpty()) return
+        val bl = pages[pageId]?.blocks ?: return
+        val first = bl.indexOfFirst { it.id == ids.first() }
+        val last = bl.indexOfFirst { it.id == ids.last() }
+        if (dir < 0 && first > 0) moveGroup(pageId, ids, bl[first - 1].id)
+        if (dir > 0 && last < bl.size - 1) moveGroup(pageId, ids, bl.getOrNull(last + 2)?.id)
+    }
+
+    /** field = "bg" ou "color"; value = nome da cor, #hex ou null. */
+    fun setBlocksColor(pageId: String, ids: Collection<String>, field: String, value: String?) {
+        val set = ids.toSet()
+        updateBlocks(pageId) { list ->
+            for (i in list.indices) if (list[i].id in set) {
+                list[i] = if (field == "bg") list[i].copy(bg = value) else list[i].copy(color = value)
+            }
+        }
+    }
+
+    // ================= tabelas =================
+
+    private fun setRows(pageId: String, blockId: String, f: (List<List<String>>) -> List<List<String>>) =
+        setBlock(pageId, blockId) { b -> b.copy(rows = f(b.rows.ifEmpty { emptyRows() })) }
+
+    fun setCell(pageId: String, blockId: String, r: Int, c: Int, v: String) = setRows(pageId, blockId) { rows ->
+        rows.mapIndexed { i, row -> if (i == r) row.mapIndexed { j, x -> if (j == c) v.replace('\n', ' ') else x } else row }
+    }
+
+    fun tableAddRow(pageId: String, blockId: String, at: Int? = null) = setRows(pageId, blockId) { rows ->
+        val w = rows.firstOrNull()?.size ?: 1
+        rows.toMutableList().apply { add((at ?: size).coerceIn(0, size), List(w) { "" }) }
+    }
+
+    fun tableAddCol(pageId: String, blockId: String, at: Int? = null) = setRows(pageId, blockId) { rows ->
+        rows.map { r -> r.toMutableList().apply { add((at ?: size).coerceIn(0, size), "") } }
+    }
+
+    fun tableDelRow(pageId: String, blockId: String, r: Int) {
+        val b = block(pageId, blockId) ?: return
+        if (b.rows.size <= 1) deleteBlock(pageId, blockId) else setRows(pageId, blockId) { rows -> rows.filterIndexed { i, _ -> i != r } }
+    }
+
+    fun tableDelCol(pageId: String, blockId: String, c: Int) {
+        val b = block(pageId, blockId) ?: return
+        if ((b.rows.firstOrNull()?.size ?: 0) <= 1) deleteBlock(pageId, blockId)
+        else setRows(pageId, blockId) { rows -> rows.map { r -> r.filterIndexed { j, _ -> j != c } } }
+    }
+
+    fun tableToggleHeader(pageId: String, blockId: String) = setBlock(pageId, blockId) { it.copy(header = !it.header) }
+
+    // ================= equações =================
+
+    fun setMathBlock(pageId: String, blockId: String, latex: String) = setBlock(pageId, blockId) { it.copy(text = latex.trim()) }
+
+    /** Troca [s, e) por uma equação na linha e devolve a posição dela. */
+    fun insertInlineMath(pageId: String, blockId: String, s: Int, e: Int, latex: String): Int {
+        val b = block(pageId, blockId) ?: return -1
+        val st = s.coerceIn(0, b.text.length)
+        val en = e.coerceIn(st, b.text.length)
+        val nt = b.text.substring(0, st) + OBJ + b.text.substring(en)
+        setBlock(pageId, blockId) {
+            val adj = Marks.clamp(Marks.adjust(it.text, nt, it.marks), nt.length).filterNot { m -> m.type == MarkType.MATH && m.start == st }
+            it.copy(text = nt, marks = adj + Mark(MarkType.MATH, st, st + 1, value = latex))
+        }
+        return st
+    }
+
+    fun setInlineMath(pageId: String, blockId: String, pos: Int, latex: String) {
+        val b = block(pageId, blockId) ?: return
+        if (latex.isBlank()) {
+            if (pos in b.text.indices && b.text[pos] == OBJ) updateText(pageId, blockId, b.text.removeRange(pos, pos + 1))
+            return
+        }
+        setBlock(pageId, blockId) { it.copy(marks = it.marks.map { m -> if (m.type == MarkType.MATH && m.start == pos) m.copy(value = latex.trim()) else m }) }
+    }
+
+    /** Botão √: transforma a seleção em equação, edita a que está no cursor ou cria uma nova. */
+    fun mathAtSelection() {
+        val e = editing ?: return
+        val b = block(e.pageId, e.blockId) ?: return
+        val s = e.selection.min.coerceIn(0, b.text.length)
+        val en = e.selection.max.coerceIn(0, b.text.length)
+        if (en > s) {
+            val src = b.text.substring(s, en).replace(OBJ.toString(), "")
+            val pos = insertInlineMath(e.pageId, b.id, s, en, src)
+            mathEdit = b.id to pos
+            return
+        }
+        val near = b.marks.firstOrNull { it.type == MarkType.MATH && (it.start == s || it.end == s) }
+        if (near != null) { mathEdit = b.id to near.start; return }
+        val pos = insertInlineMath(e.pageId, b.id, s, s, "")
+        mathEdit = b.id to pos
+    }
+
+    // ================= colar e digitar Markdown =================
+
+    /** Cola Markdown no meio de um bloco: a primeira linha fica no bloco, as outras viram blocos novos. */
+    fun pasteMarkdown(pageId: String, blockId: String, head: String, headMarks: List<Mark>, inserted: String, tail: String, tailMarks: List<Mark>) {
+        val b = block(pageId, blockId) ?: return
+        val parsed = Markdown.parse(inserted).toMutableList()
+        if (parsed.isEmpty()) { updateText(pageId, blockId, head + tail); return }
+        if (parsed.size == 1 && parsed[0].type == BlockType.TEXT) {
+            val f = parsed[0]
+            setBlock(pageId, blockId) {
+                it.copy(text = head + f.text + tail, marks = Marks.normalize(headMarks + Marks.shift(f.marks, head.length) + Marks.shift(tailMarks, head.length + f.text.length)))
+            }
+            focus = FocusTarget(blockId, head.length + f.text.length)
+            return
+        }
+        var first = b
+        if (head.isBlank() && parsed[0].type.hasText) {
+            val f = parsed.removeAt(0)
+            first = b.copy(type = f.type, text = f.text, marks = f.marks, checked = f.checked, indent = maxOf(b.indent, f.indent))
+        } else if (parsed[0].type == BlockType.TEXT) {
+            val f = parsed.removeAt(0)
+            first = b.copy(text = head + f.text, marks = Marks.normalize(headMarks + Marks.shift(f.marks, head.length)))
+        } else {
+            first = b.copy(text = head, marks = headMarks)
+        }
+        val added = parsed.map { it.copy(indent = minOf(it.indent + (if (it.type == BlockType.TEXT) 0 else b.indent), 8)) }.toMutableList()
+        var lastId = first.id
+        var focusTo: FocusTarget? = null
+        if (tail.isNotEmpty()) {
+            val last = added.lastOrNull() ?: first
+            if (last.type.hasText) {
+                val at = last.text.length
+                val merged = last.copy(text = last.text + tail, marks = Marks.normalize(last.marks + Marks.shift(tailMarks, at)))
+                if (added.isEmpty()) first = merged else added[added.size - 1] = merged
+                focusTo = FocusTarget(merged.id, at)
+            } else {
+                val nb = Block(text = tail, marks = tailMarks)
+                added.add(nb); focusTo = FocusTarget(nb.id, 0)
+            }
+        } else {
+            val last = added.lastOrNull() ?: first
+            if (last.type.hasText) focusTo = FocusTarget(last.id, last.text.length)
+        }
+        updateBlocks(pageId) { list ->
+            val i = list.indexOfFirst { it.id == blockId }
+            if (i >= 0) { list[i] = first; list.addAll(i + 1, added) }
+        }
+        lastId = added.lastOrNull()?.id ?: lastId
+        focus = focusTo
+    }
+
+    /** Atalhos ao digitar (**negrito**, `código`, $$fórmula$$…). Devolve a nova posição do cursor ou -1. */
+    fun tryInlineMarkdown(pageId: String, blockId: String, caret: Int): Int {
+        val b = block(pageId, blockId) ?: return -1
+        if (b.type == BlockType.CODE || caret <= 0 || caret > b.text.length) return -1
+        val before = b.text.substring(0, caret)
+        Regex("\\$\\$([^$]+)\\$\\$$").find(before)?.let { m ->
+            val st = caret - m.value.length
+            insertInlineMath(pageId, blockId, st, caret, m.groupValues[1].trim())
+            return st + 1
+        }
+        for ((re, type, n) in Markdown.TYPING) {
+            val m = re.find(before) ?: continue
+            val inner = m.groupValues[1]
+            val st = caret - inner.length - n * 2
+            if (st < 0) continue
+            val nt = b.text.substring(0, st) + inner + b.text.substring(caret)
+            setBlock(pageId, blockId) {
+                val adj = Marks.clamp(Marks.adjust(it.text, nt, it.marks), nt.length)
+                val marks = if (type == MarkType.HIGHLIGHT) Marks.paint(adj, type, st, st + inner.length, markerColor, markerHex.ifEmpty { null })
+                else Marks.normalize(Marks.remove(adj, st, st + inner.length) { x -> x.type == type } + Mark(type, st, st + inner.length))
+                it.copy(text = nt, marks = marks)
+            }
+            return st + inner.length
+        }
+        return -1
+    }
+
 
     fun createPage(parentId: String?, openIt: Boolean = true, linkInParent: Boolean = true): String {
         val p = Page(parentId = parentId)
@@ -607,11 +958,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (i == 0) return
         val prev = p.blocks[i - 1]
-        if (!prev.type.hasText) {
+        if (prev.type == BlockType.DIVIDER || prev.type == BlockType.PAGE) {
             updateBlocks(pageId) { list -> list.removeAt(i - 1) }
             focus = FocusTarget(blockId, 0)
             return
         }
+        if (!prev.type.hasText) return
         val joinAt = prev.text.length
         setBlock(pageId, prev.id) {
             it.copy(text = it.text + b.text, marks = Marks.normalize(it.marks + Marks.shift(b.marks, joinAt)))
@@ -671,15 +1023,42 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 editing = null
                 openPage(childId)
             }
+            BlockType.TABLE -> {
+                val first = b.text.replace(OBJ.toString(), "")
+                setBlock(pageId, blockId) {
+                    it.copy(type = BlockType.TABLE, rows = emptyRows().mapIndexed { r, row -> if (r == 0) listOf(first) + row.drop(1) else row },
+                        header = true, text = "", marks = emptyList())
+                }
+            }
+            BlockType.MATH -> {
+                val src = b.marks.firstOrNull { it.type == MarkType.MATH }?.value ?: b.text.replace(OBJ.toString(), "")
+                setBlock(pageId, blockId) { it.copy(type = BlockType.MATH, text = src, marks = emptyList()) }
+                mathEdit = blockId to -1
+            }
             else -> {
-                setBlock(pageId, blockId) { it.copy(type = type) }
-                focus = FocusTarget(blockId, b.text.length)
+                if (b.type == BlockType.MATH) {
+                    val src = b.text
+                    setBlock(pageId, blockId) {
+                        it.copy(type = type, text = if (src.isBlank()) "" else OBJ.toString(),
+                            marks = if (src.isBlank()) emptyList() else listOf(Mark(MarkType.MATH, 0, 1, value = src)))
+                    }
+                } else if (b.type == BlockType.TABLE) {
+                    setBlock(pageId, blockId) { it.copy(type = type, text = it.rows.flatten().joinToString(" ").trim(), rows = emptyList()) }
+                } else setBlock(pageId, blockId) { it.copy(type = type) }
+                focus = FocusTarget(blockId, block(pageId, blockId)?.text?.length ?: 0)
             }
         }
     }
 
     /** Insere um bloco novo do tipo escolhido logo abaixo. */
     fun insertTypeAfter(pageId: String, afterId: String?, type: BlockType) {
+        if (type == BlockType.TABLE || type == BlockType.MATH) {
+            val nb = Block(type = type, rows = if (type == BlockType.TABLE) emptyRows() else emptyList(),
+                indent = afterId?.let { block(pageId, it)?.indent } ?: 0)
+            insertAfter(pageId, afterId, nb, focusIt = false)
+            if (type == BlockType.MATH) mathEdit = nb.id to -1
+            return
+        }
         val nb = Block(type = if (type == BlockType.PAGE || type == BlockType.DIVIDER) BlockType.TEXT else type,
             indent = afterId?.let { block(pageId, it)?.indent } ?: 0)
         insertAfter(pageId, afterId, nb, focusIt = type != BlockType.PAGE && type != BlockType.DIVIDER)
@@ -709,13 +1088,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             "- " to BlockType.BULLET, "* " to BlockType.BULLET, "• " to BlockType.BULLET,
             "1. " to BlockType.NUMBERED, "[] " to BlockType.TODO, "[ ] " to BlockType.TODO,
             "> " to BlockType.TOGGLE, "\" " to BlockType.QUOTE, "| " to BlockType.QUOTE,
-            "``` " to BlockType.CODE,
-        )
+            "``` " to BlockType.CODE, "#### " to BlockType.H3, "+ " to BlockType.BULLET, "1) " to BlockType.NUMBERED,
+            "[x] " to BlockType.TODO, "$$ " to BlockType.MATH,
+        ).sortedByDescending { it.first.length }
         for ((prefix, type) in rules) {
             if (newText.startsWith(prefix) && !b.text.startsWith(prefix)) {
                 val rest = newText.removePrefix(prefix)
+                if (type == BlockType.MATH) {
+                    setBlock(pageId, b.id) { it.copy(type = BlockType.MATH, text = rest, marks = emptyList()) }
+                    mathEdit = b.id to -1
+                    return true
+                }
                 setBlock(pageId, b.id) {
-                    it.copy(type = type, text = rest,
+                    it.copy(type = type, text = rest, checked = prefix == "[x] ",
                         marks = Marks.clamp(Marks.adjust(newText, rest, Marks.adjust(it.text, newText, it.marks)), rest.length))
                 }
                 focus = FocusTarget(b.id, 0)
@@ -768,12 +1153,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Aplica cor (índice ou #hex) na seleção; sem seleção vale o bloco todo. color e hex nulos = apagar. */
+    fun paintSelection(type: MarkType, color: Int?, hex: String?) {
+        val (pageId, blockId, r) = selectionRange() ?: return
+        setBlock(pageId, blockId) { b ->
+            val s = if (r.isEmpty()) 0 else r.first
+            val e = if (r.isEmpty()) b.text.length else r.last + 1
+            b.copy(marks = Marks.paint(b.marks, type, s, e, color, hex))
+        }
+    }
+
     // ================= marca-texto de arrastar =================
 
     /** Aplica o marca-texto (ou a borracha) em vários blocos de uma vez. */
     fun applyHighlightRanges(pageId: String, ranges: Map<String, IntRange>) {
         if (ranges.isEmpty()) return
         val color: Int? = if (eraser) null else markerColor
+        val hex: String? = if (eraser) null else markerHex.ifEmpty { null }
         updateBlocks(pageId) { list ->
             for (i in list.indices) {
                 val r = ranges[list[i].id] ?: continue
@@ -781,7 +1177,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val b = list[i]
                 val s = r.first.coerceIn(0, b.text.length)
                 val e = (r.last + 1).coerceIn(0, b.text.length)
-                list[i] = b.copy(marks = Marks.highlight(b.marks, s, e, color))
+                list[i] = b.copy(marks = Marks.paint(b.marks, MarkType.HIGHLIGHT, s, e, color, hex))
             }
         }
     }
@@ -844,6 +1240,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 BlockType.CALLOUT -> "> ${b.emoji} ${b.text}"
                 BlockType.CODE -> "```\n${b.text}\n```"
                 BlockType.MATH -> "$$\n${b.text}\n$$"
+                BlockType.TABLE -> Markdown.tableToMarkdown(b.rows)
                 BlockType.DIVIDER -> "---"
                 BlockType.PAGE -> "📄 " + (pages[b.pageId]?.title?.ifBlank { "Sem título" } ?: "Página")
             }

@@ -17,10 +17,11 @@ enum class BlockType(val label: String, val hint: String) {
     CALLOUT("Destaque", "Escreva um destaque"),
     CODE("Código", "Código"),
     MATH("Equação", "Equação"),
+    TABLE("Tabela", ""),
     DIVIDER("Divisor", ""),
     PAGE("Página", "");
 
-    val hasText: Boolean get() = this != DIVIDER && this != PAGE
+    val hasText: Boolean get() = this != DIVIDER && this != PAGE && this != MATH && this != TABLE
     val keepsTypeOnEnter: Boolean
         get() = this == BULLET || this == NUMBERED || this == TODO || this == TOGGLE
 }
@@ -53,7 +54,14 @@ data class Block(
     val emoji: String = "💡",
     val bg: String? = null,    // cor de fundo do bloco (nome ou #RRGGBB)
     val color: String? = null, // cor do texto do bloco (nome ou #RRGGBB)
+    val rows: List<List<String>> = emptyList(), // células da tabela
+    val header: Boolean = true,                 // primeira linha da tabela como cabeçalho
 )
+
+const val OBJ = '\uFFFC' // caractere que representa uma equação na linha
+
+fun emptyRows(r: Int = 3, c: Int = 3): List<List<String>> = List(r) { List(c) { "" } }
+fun isHex(s: String?): Boolean = s != null && Regex("^#[0-9a-fA-F]{6}$").matches(s)
 
 data class Page(
     val id: String = newId(),
@@ -97,7 +105,7 @@ object Marks {
         return marks.mapNotNull { m ->
             val s = map(m.start, true)
             val e = map(m.end, false)
-            if (e > s) m.copy(start = s, end = e) else null
+            if (e > s && (m.type != MarkType.MATH || (e == s + 1 && s < new.length && new[s] == OBJ))) m.copy(start = s, end = e) else null
         }
     }
 
@@ -175,6 +183,13 @@ object Marks {
         val ns = maxOf(m.start, s)
         val ne = minOf(m.end, e)
         if (ne > ns) m.copy(start = ns - s, end = ne - s) else null
+    }
+
+    /** Pinta [s, e) com uma cor (índice ou #hex). Sem cor = apaga. */
+    fun paint(marks: List<Mark>, type: MarkType, s: Int, e: Int, color: Int?, hex: String?): List<Mark> {
+        if (e <= s) return marks
+        val base = remove(marks, s, e) { it.type == type }
+        return if (color == null && hex == null) base else normalize(base + Mark(type, s, e, color ?: 0, hex))
     }
 
     fun shift(marks: List<Mark>, by: Int): List<Mark> =

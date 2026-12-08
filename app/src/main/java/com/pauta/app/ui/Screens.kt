@@ -55,6 +55,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,10 +71,8 @@ import com.pauta.app.model.Page
 
 @Composable
 fun PageIcon(page: Page?, size: Int = 18) {
-    val icon = com.pauta.app.model.displayIcon(page?.icon.orEmpty(), "")
     Box(Modifier.size((size + 6).dp), contentAlignment = Alignment.Center) {
-        if (icon.isNotEmpty()) Text(icon, fontSize = size.sp)
-        else Text("📄", fontSize = (size - 2).sp)
+        IconView(page?.icon, size.dp)
     }
 }
 
@@ -105,6 +105,14 @@ fun HomeScreen(vm: AppViewModel, outer: PaddingValues) {
                 title = { Text(vm.workspaceName, fontWeight = FontWeight.SemiBold) },
                 actions = {
                     IconButton(onClick = { vm.open(Screen.Search) }) { Icon(Icons.Filled.Search, "Buscar") }
+                    // botão do perfil: leva aos ajustes (conta, paleta, fonte, sair)
+                    IconButton(onClick = { vm.tab(Screen.Settings) }) {
+                        val letter = (vm.userEmail ?: vm.workspaceName).trim().take(1).uppercase().ifEmpty { "P" }
+                        Box(
+                            Modifier.size(30.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
+                            contentAlignment = Alignment.Center,
+                        ) { Text(letter, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp) }
+                    }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 windowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
@@ -408,6 +416,22 @@ fun SettingsScreen(vm: AppViewModel, outer: PaddingValues) {
                 )
                 TextButton(onClick = { vm.openLogin() }) { Text("Entrar ou criar conta") }
             }
+            Spacer(Modifier.height(20.dp))
+            Text("Fonte do app", fontWeight = FontWeight.SemiBold)
+            APP_FONTS.forEachIndexed { i, (label, fam) ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { vm.setAppFontIndex(i) }.padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = vm.appFont == i, onClick = { vm.setAppFontIndex(i) })
+                    Text("Aa  $label", fontFamily = fam, fontSize = 16.sp)
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+            Text("Minha paleta de cores", fontWeight = FontWeight.SemiBold)
+            Text("Aparece no marca-texto, nas cores e no fundo dos blocos. Sincroniza com o PC.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(8.dp))
+            PaletteEditor(vm)
             Spacer(Modifier.height(20.dp))
             Text("Aparência", fontWeight = FontWeight.SemiBold)
             listOf("Seguir o sistema", "Claro", "Escuro").forEachIndexed { i, label ->

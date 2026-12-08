@@ -8,9 +8,44 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.material3.Typography
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
+import androidx.compose.ui.text.font.FontWeight
+import com.pauta.app.R
 
 val LocalDark = staticCompositionLocalOf { false }
+val LocalAppFont = staticCompositionLocalOf<FontFamily> { FontFamily.Default }
+
+@OptIn(ExperimentalTextApi::class)
+private fun variableFamily(res: Int): FontFamily = FontFamily(
+    listOf(400, 500, 600, 700).map { w ->
+        Font(res, FontWeight(w), variationSettings = FontVariation.Settings(FontVariation.weight(w)))
+    },
+)
+
+/** Fontes do app (iguais às do PC). A Lexend é a padrão, mais larga. */
+val APP_FONTS: List<Pair<String, FontFamily>> by lazy {
+    listOf(
+        "Lexend" to variableFamily(R.font.lexend),
+        "Plus Jakarta Sans" to variableFamily(R.font.plusjakartasans),
+        "Montserrat" to variableFamily(R.font.montserrat),
+        "Sistema" to FontFamily.Default,
+    )
+}
+
+private fun Typography.withFont(f: FontFamily) = Typography(
+    displayLarge = displayLarge.copy(fontFamily = f), displayMedium = displayMedium.copy(fontFamily = f),
+    displaySmall = displaySmall.copy(fontFamily = f), headlineLarge = headlineLarge.copy(fontFamily = f),
+    headlineMedium = headlineMedium.copy(fontFamily = f), headlineSmall = headlineSmall.copy(fontFamily = f),
+    titleLarge = titleLarge.copy(fontFamily = f), titleMedium = titleMedium.copy(fontFamily = f),
+    titleSmall = titleSmall.copy(fontFamily = f), bodyLarge = bodyLarge.copy(fontFamily = f),
+    bodyMedium = bodyMedium.copy(fontFamily = f), bodySmall = bodySmall.copy(fontFamily = f),
+    labelLarge = labelLarge.copy(fontFamily = f), labelMedium = labelMedium.copy(fontFamily = f),
+    labelSmall = labelSmall.copy(fontFamily = f),
+)
 
 /** Cores do marca-texto: nome, cor no tema claro. */
 val HIGHLIGHTS = listOf(
@@ -131,13 +166,18 @@ private val DarkScheme = darkColorScheme(
 )
 
 @Composable
-fun PautaTheme(mode: Int, content: @Composable () -> Unit) {
+fun PautaTheme(mode: Int, fontIndex: Int = 0, content: @Composable () -> Unit) {
     val dark = when (mode) {
         1 -> false
         2 -> true
         else -> isSystemInDarkTheme()
     }
-    androidx.compose.runtime.CompositionLocalProvider(LocalDark provides dark) {
-        MaterialTheme(colorScheme = if (dark) DarkScheme else LightScheme, content = content)
+    val font = APP_FONTS.getOrNull(fontIndex)?.second ?: APP_FONTS[0].second
+    androidx.compose.runtime.CompositionLocalProvider(LocalDark provides dark, LocalAppFont provides font) {
+        MaterialTheme(
+            colorScheme = if (dark) DarkScheme else LightScheme,
+            typography = Typography().withFont(font),
+            content = content,
+        )
     }
 }

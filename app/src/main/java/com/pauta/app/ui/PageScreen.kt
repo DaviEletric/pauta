@@ -16,10 +16,13 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -28,6 +31,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -40,6 +44,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.pauta.app.AppViewModel
 import com.pauta.app.FocusTarget
 import com.pauta.app.SLASH_OPTIONS
@@ -47,16 +52,18 @@ import com.pauta.app.SlashOption
 import com.pauta.app.model.Block
 import com.pauta.app.model.BlockType
 import com.pauta.app.model.MarkType
-import com.pauta.app.model.displayIcon
+import com.pauta.app.model.OBJ
+import com.pauta.app.model.Page
 import com.pauta.app.normalizeSearch
 import kotlinx.coroutines.launch
 
 private sealed interface Sheet {
     data class Insert(val afterId: String?) : Sheet
-    data class Transform(val blockId: String) : Sheet
+    data class Transform(val ids: List<String>) : Sheet
     data object Colors : Sheet
     data class BlockActions(val blockId: String) : Sheet
-    data class Emoji(val calloutBlockId: String?) : Sheet
+    data class BlockColors(val ids: List<String>) : Sheet
+    data class Icon(val calloutBlockId: String?) : Sheet
     data object Cover : Sheet
     data object Highlights : Sheet
 }
@@ -81,6 +88,7 @@ fun iconFor(type: BlockType): ImageVector = when (type) {
     BlockType.CALLOUT -> Icons.Filled.Lightbulb
     BlockType.CODE -> Icons.Filled.Code
     BlockType.MATH -> Icons.Filled.Functions
+    BlockType.TABLE -> Icons.Filled.TableChart
     BlockType.DIVIDER -> Icons.Filled.HorizontalRule
     BlockType.PAGE -> Icons.Filled.Description
 }
@@ -133,17 +141,37 @@ fun PageScreen(vm: AppViewModel, pageId: String) {
     var sheet by remember { mutableStateOf<Sheet?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
 
-    val font = PAGE_FONTS.getOrNull(page.font)?.second ?: PAGE_FONTS[0].second
+    val appFont = LocalAppFont.current
+    val font = if (page.font == 0) appFont else (PAGE_FONTS.getOrNull(page.font)?.second ?: appFont)
     val visible = remember(page.blocks) { computeVisible(page.blocks) }
     val numbers = remember(visible) { computeNumbers(visible) }
     val highlightable = remember(visible) { visible.filter { it.type.hasText } }
     val highlightableRef = rememberUpdatedState(highlightable)
 
+    // ---------- arrastar blocos pela alça ----------
+    var dragIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var dragDy by remember { mutableStateOf(0f) }
+
+    fun endBlockDrag() {
+        val ids = dragIds
+        if (ids.isEmpty()) return
+        val info = listState.layoutInfo.visibleItemsInfo
+        val lead = info.firstOrNull { it.key == ids.first() }
+        if (lead != null) {
+            val center = lead.offset + lead.size / 2f + dragDy
+            val target = info.filter { val k = it.key as? String; k != null && k != "header" && k != "footer" && k !in ids }
+                .firstOrNull { it.offset + it.size / 2f > center }?.key as? String
+            vm.moveGroup(pageId, ids, target)
+        }
+        dragIds = emptyList(); dragDy = 0f
+    }
+
     // ---------- marca-texto de arrastar ----------
     val geoms = remember(pageId) { HashMap<String, BlockGeom>() }
     val drag = remember { DragState() }
     var preview by remember { mutableStateOf<Map<String, IntRange>>(emptyMap()) }
-    val previewColor = if (vm.eraser) cs.background else highlightColor(vm.markerColor, dark)
+    val markerCss = parseHex(vm.markerHex.ifEmpty { null }) ?: HIGHLIGHTS.getOrNull(vm.markerColor)?.second ?: HIGHLIGHTS[0].second
+    val previewColor = if (vm.eraser) cs.background else if (dark) markerCss.copy(alpha = 0.42f) else markerCss
 
     fun hitTest(pos: Offset): Hit? {
         val container = drag.container ?: return null
@@ -164,10 +192,7 @@ fun PageScreen(vm: AppViewModel, pageId: String) {
             }
             if (dist < bestDist) {
                 bestDist = dist
-                val clamped = Offset(
-                    local.x.coerceIn(0f, c.size.width.toFloat()),
-                    local.y.coerceIn(0f, maxOf(0f, h - 1f)),
-                )
+                val clamped = Offset(local.x.coerceIn(0f, c.size.width.toFloat()), local.y.coerceIn(0f, maxOf(0f, h - 1f)))
                 best = Hit(b.id, l.getOffsetForPosition(clamped).coerceIn(0, b.text.length))
             }
         }
@@ -195,7 +220,6 @@ fun PageScreen(vm: AppViewModel, pageId: String) {
         preview = map
     }
 
-    // rolagem automática quando o dedo encosta no topo ou no fim da tela
     LaunchedEffect(vm.markerMode) {
         if (!vm.markerMode) return@LaunchedEffect
         while (true) {
@@ -210,10 +234,7 @@ fun PageScreen(vm: AppViewModel, pageId: String) {
                 pos.y > h - zone -> (pos.y - (h - zone)) / zone * 24f
                 else -> 0f
             }
-            if (dy != 0f) {
-                listState.scrollBy(dy)
-                updatePreview()
-            }
+            if (dy != 0f) { listState.scrollBy(dy); updatePreview() }
         }
     }
 
@@ -222,16 +243,12 @@ fun PageScreen(vm: AppViewModel, pageId: String) {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             val anchor = hitTest(down.position) ?: return@awaitEachGesture
             down.consume()
-            drag.anchor = anchor
-            drag.pos = down.position
-            drag.moved = false
+            drag.anchor = anchor; drag.pos = down.position; drag.moved = false
             val slop = viewConfiguration.touchSlop * 0.5f
             while (true) {
                 val ev = awaitPointerEvent(PointerEventPass.Initial)
                 val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                if (!ch.pressed) {
-                    ch.consume(); break
-                }
+                if (!ch.pressed) { ch.consume(); break }
                 ch.consume()
                 drag.pos = ch.position
                 if (!drag.moved && (ch.position - down.position).getDistance() > slop) drag.moved = true
@@ -239,25 +256,21 @@ fun PageScreen(vm: AppViewModel, pageId: String) {
             }
             val moved = drag.moved
             val ranges = preview
-            drag.anchor = null
-            drag.pos = null
-            drag.moved = false
-            if (moved) vm.applyHighlightRanges(pageId, ranges)
-            else vm.removeHighlightAt(pageId, anchor.blockId, anchor.offset)
+            drag.anchor = null; drag.pos = null; drag.moved = false
+            if (moved) vm.applyHighlightRanges(pageId, ranges) else vm.removeHighlightAt(pageId, anchor.blockId, anchor.offset)
             preview = emptyMap()
         }
     } else Modifier
 
     val imeVisible = WindowInsets.isImeVisible
     val editingHere = vm.editing?.takeIf { it.pageId == pageId }
+    val selection = vm.selected.toList()
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopAppBar(
-                navigationIcon = {
-                    IconButton(onClick = { vm.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar") }
-                },
+                navigationIcon = { IconButton(onClick = { vm.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar") } },
                 title = {
                     val crumbs = vm.breadcrumb(pageId)
                     Column {
@@ -265,66 +278,39 @@ fun PageScreen(vm: AppViewModel, pageId: String) {
                             crumbs.dropLast(1).joinToString(" / ") { pageTitle(it) },
                             fontSize = 12.sp, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
-                            (displayIcon(page.icon, "").let { if (it.isNotEmpty()) "$it " else "" }) + pageTitle(page),
-                            fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
+                        Text(pageTitle(page), fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 },
                 actions = {
+                    IconButton(onClick = { vm.undo(pageId) }, enabled = vm.canUndo(pageId)) { Icon(Icons.AutoMirrored.Filled.Undo, "Desfazer") }
+                    IconButton(onClick = { vm.redo(pageId) }, enabled = vm.canRedo(pageId)) { Icon(Icons.AutoMirrored.Filled.Redo, "Refazer") }
                     IconButton(onClick = {
-                        if (!vm.markerMode) {
-                            focusManager.clearFocus()
-                            keyboard?.hide()
-                            vm.slash = null
-                        }
+                        if (!vm.markerMode) { focusManager.clearFocus(); keyboard?.hide(); vm.slash = null; vm.clearSelection() }
                         vm.markerMode = !vm.markerMode
-                    }) {
-                        Icon(
-                            Icons.Filled.BorderColor, "Marca-texto",
-                            tint = if (vm.markerMode) highlightColor(vm.markerColor, false) else cs.onBackground,
-                        )
-                    }
-                    IconButton(onClick = { vm.toggleFavorite(pageId) }) {
-                        Icon(
-                            if (page.favorite) Icons.Filled.Star else Icons.Filled.StarBorder, "Favorito",
-                            tint = if (page.favorite) Color(0xFFF2B600) else cs.onBackground,
-                        )
-                    }
+                    }) { Icon(Icons.Filled.BorderColor, "Marca-texto", tint = if (vm.markerMode) markerCss else cs.onBackground) }
                     Box {
-                        IconButton(onClick = { menuOpen = true }) { Icon(Icons.Filled.MoreHoriz, "Mais") }
+                        IconButton(onClick = { menuOpen = true }) { Icon(Icons.Filled.MoreVert, "Mais") }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             DropdownMenuItem(
-                                text = { Text("Ver marcações") },
-                                leadingIcon = { Icon(Icons.Filled.Highlight, null) },
-                                onClick = { menuOpen = false; sheet = Sheet.Highlights },
+                                text = { Text(if (page.favorite) "Remover dos favoritos" else "Adicionar aos favoritos") },
+                                leadingIcon = { Icon(if (page.favorite) Icons.Filled.Star else Icons.Filled.StarBorder, null) },
+                                onClick = { menuOpen = false; vm.toggleFavorite(pageId) },
                             )
+                            DropdownMenuItem(text = { Text("Ver marcações") }, leadingIcon = { Icon(Icons.Filled.Highlight, null) },
+                                onClick = { menuOpen = false; sheet = Sheet.Highlights })
                             DropdownMenuItem(
-                                text = { Text("Fonte: " + PAGE_FONTS[page.font.coerceIn(0, PAGE_FONTS.lastIndex)].first) },
+                                text = { Text("Fonte da página: " + if (page.font == 0) "Padrão" else PAGE_FONTS[page.font.coerceIn(0, PAGE_FONTS.lastIndex)].first) },
                                 leadingIcon = { Icon(Icons.Filled.FontDownload, null) },
                                 onClick = { vm.updatePage(pageId) { it.copy(font = (it.font + 1) % PAGE_FONTS.size) } },
                             )
+                            DropdownMenuItem(text = { Text("Capa") }, leadingIcon = { Icon(Icons.Filled.Image, null) },
+                                onClick = { menuOpen = false; sheet = Sheet.Cover })
+                            DropdownMenuItem(text = { Text("Ícone") }, leadingIcon = { Icon(Icons.Filled.EmojiEmotions, null) },
+                                onClick = { menuOpen = false; sheet = Sheet.Icon(null) })
+                            DropdownMenuItem(text = { Text("Duplicar página") }, leadingIcon = { Icon(Icons.Filled.ContentCopy, null) },
+                                onClick = { menuOpen = false; vm.duplicatePage(pageId)?.let { vm.openPage(it) } })
                             DropdownMenuItem(
-                                text = { Text(if (page.cover >= 0) "Trocar capa" else "Adicionar capa") },
-                                leadingIcon = { Icon(Icons.Filled.Image, null) },
-                                onClick = { menuOpen = false; sheet = Sheet.Cover },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Ícone da página") },
-                                leadingIcon = { Icon(Icons.Filled.EmojiEmotions, null) },
-                                onClick = { menuOpen = false; sheet = Sheet.Emoji(null) },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Duplicar página") },
-                                leadingIcon = { Icon(Icons.Filled.ContentCopy, null) },
-                                onClick = {
-                                    menuOpen = false
-                                    vm.duplicatePage(pageId)?.let { vm.openPage(it) }
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Compartilhar como texto") },
-                                leadingIcon = { Icon(Icons.Filled.Share, null) },
+                                text = { Text("Compartilhar como Markdown") }, leadingIcon = { Icon(Icons.Filled.Share, null) },
                                 onClick = {
                                     menuOpen = false
                                     val send = Intent(Intent.ACTION_SEND).apply {
@@ -335,11 +321,8 @@ fun PageScreen(vm: AppViewModel, pageId: String) {
                                     context.startActivity(Intent.createChooser(send, "Compartilhar página"))
                                 },
                             )
-                            DropdownMenuItem(
-                                text = { Text("Mover para a lixeira") },
-                                leadingIcon = { Icon(Icons.Filled.Delete, null) },
-                                onClick = { menuOpen = false; vm.trashPage(pageId) },
-                            )
+                            DropdownMenuItem(text = { Text("Mover para a lixeira") }, leadingIcon = { Icon(Icons.Filled.Delete, null) },
+                                onClick = { menuOpen = false; vm.trashPage(pageId) })
                         }
                     }
                 },
@@ -348,79 +331,89 @@ fun PageScreen(vm: AppViewModel, pageId: String) {
         },
         bottomBar = {
             Column(Modifier.windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
-                if (vm.markerMode) {
-                    MarkerBar(vm, pageId)
-                } else if (editingHere != null && imeVisible) {
-                    val sl = vm.slash
-                    if (sl != null && vm.block(pageId, sl.blockId) != null) {
-                        SlashMenu(sl.query) { opt -> vm.applySlash(pageId, opt) }
-                    }
-                    EditorToolbar(
-                        vm = vm,
-                        onInsert = { sheet = Sheet.Insert(editingHere.blockId) },
-                        onTransform = { sheet = Sheet.Transform(editingHere.blockId) },
-                        onColors = { sheet = Sheet.Colors },
-                        onMore = { sheet = Sheet.BlockActions(editingHere.blockId) },
-                        onHideKeyboard = { focusManager.clearFocus(); keyboard?.hide() },
+                when {
+                    selection.isNotEmpty() -> SelectionBar(
+                        vm, pageId, selection,
+                        onColors = { sheet = Sheet.BlockColors(selection) },
+                        onTransform = { sheet = Sheet.Transform(selection) },
                     )
+                    vm.markerMode -> MarkerBar(vm)
+                    editingHere != null && imeVisible -> {
+                        val sl = vm.slash
+                        if (sl != null && vm.block(pageId, sl.blockId) != null) SlashMenu(sl.query) { opt -> vm.applySlash(pageId, opt) }
+                        EditorToolbar(
+                            vm = vm, pageId = pageId,
+                            onInsert = { sheet = Sheet.Insert(editingHere.blockId) },
+                            onTransform = { sheet = Sheet.Transform(listOf(editingHere.blockId)) },
+                            onColors = { sheet = Sheet.Colors },
+                            onMore = { sheet = Sheet.BlockActions(editingHere.blockId) },
+                            onHideKeyboard = { focusManager.clearFocus(); keyboard?.hide() },
+                        )
+                    }
                 }
             }
         },
     ) { pad ->
         Box(
-            Modifier
-                .padding(pad)
-                .fillMaxSize()
-                .onGloballyPositioned { drag.container = it }
-                .then(markerInput),
+            Modifier.padding(pad).fillMaxSize().onGloballyPositioned { drag.container = it }.then(markerInput),
         ) {
-            LazyColumn(
-                state = listState,
-                userScrollEnabled = !vm.markerMode,
-                modifier = Modifier.fillMaxSize(),
-            ) {
+            LazyColumn(state = listState, userScrollEnabled = !vm.markerMode && dragIds.isEmpty(), modifier = Modifier.fillMaxSize()) {
                 item(key = "header") {
                     PageHeader(
-                        vm = vm,
-                        page = page,
-                        marker = vm.markerMode,
-                        onIcon = { sheet = Sheet.Emoji(null) },
+                        vm = vm, page = page, marker = vm.markerMode, font = font,
+                        onIcon = { sheet = Sheet.Icon(null) },
                         onCover = { sheet = Sheet.Cover },
                         onTitleEnter = {
                             val first = page.blocks.firstOrNull { it.type.hasText }
-                            if (first != null) vm.focus = FocusTarget(first.id, 0)
-                            else vm.insertAfter(pageId, null, Block())
+                            if (first != null) vm.focus = FocusTarget(first.id, 0) else vm.insertAfter(pageId, null, Block())
                         },
                     )
                 }
                 items(visible, key = { it.id }) { b ->
                     BlockRow(
-                        vm = vm,
-                        pageId = pageId,
-                        block = b,
-                        number = numbers[b.id] ?: 1,
-                        font = font,
-                        marker = vm.markerMode,
-                        preview = preview[b.id],
-                        previewColor = previewColor,
-                        geoms = geoms,
+                        vm = vm, pageId = pageId, block = b, number = numbers[b.id] ?: 1, font = font,
+                        marker = vm.markerMode, preview = preview[b.id], previewColor = previewColor, geoms = geoms,
+                        selected = b.id in vm.selected,
+                        dragDy = if (b.id in dragIds) dragDy else null,
+                        onHandleTap = { id -> focusManager.clearFocus(); vm.toggleSelect(id) },
+                        onDragStart = { id ->
+                            focusManager.clearFocus()
+                            dragIds = if (id in vm.selected) vm.selected.toList().flatMap { vm.withChildren(pageId, it) }.distinct()
+                            else vm.withChildren(pageId, id)
+                            dragDy = 0f
+                        },
+                        onDrag = { dy -> dragDy += dy },
+                        onDragEnd = { endBlockDrag() },
                         onBlockMenu = { sheet = Sheet.BlockActions(it) },
-                        onCalloutEmoji = { sheet = Sheet.Emoji(it) },
+                        onCalloutIcon = { sheet = Sheet.Icon(it) },
                     )
                 }
                 item(key = "footer") {
                     Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(220.dp)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                enabled = !vm.markerMode,
-                            ) { vm.addBlockAtEnd(pageId) },
+                        Modifier.fillMaxWidth().height(220.dp).clickable(
+                            interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = !vm.markerMode,
+                        ) { vm.clearSelection(); vm.addBlockAtEnd(pageId) },
                     )
                 }
             }
+        }
+    }
+
+    // ---------- editor de equação ----------
+    val me = vm.mathEdit
+    if (me != null) {
+        val (bid, pos) = me
+        val b = vm.block(pageId, bid)
+        if (b == null) vm.mathEdit = null
+        else if (pos < 0) {
+            MathDialog(b.text, block = true,
+                onDone = { v -> vm.setMathBlock(pageId, bid, v); vm.mathEdit = null },
+                onRemove = { vm.deleteBlock(pageId, bid); vm.mathEdit = null })
+        } else {
+            val cur = b.marks.firstOrNull { it.type == MarkType.MATH && it.start == pos }?.value.orEmpty()
+            MathDialog(cur, block = false,
+                onDone = { v -> vm.setInlineMath(pageId, bid, pos, v); vm.mathEdit = null },
+                onRemove = { vm.setInlineMath(pageId, bid, pos, ""); vm.mathEdit = null })
         }
     }
 
@@ -430,29 +423,29 @@ fun PageScreen(vm: AppViewModel, pageId: String) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(onDismissRequest = { sheet = null }, sheetState = sheetState) {
             when (current) {
-                is Sheet.Insert -> BlockTypeList("Inserir bloco") { opt ->
-                    sheet = null
-                    vm.insertTypeAfter(pageId, current.afterId, opt.type)
-                }
+                is Sheet.Insert -> BlockTypeList("Inserir bloco") { opt -> sheet = null; vm.insertTypeAfter(pageId, current.afterId, opt.type) }
                 is Sheet.Transform -> BlockTypeList("Transformar em") { opt ->
-                    sheet = null
-                    vm.convert(pageId, current.blockId, opt.type)
+                    sheet = null; current.ids.forEach { vm.convert(pageId, it, opt.type) }; vm.clearSelection()
                 }
-                Sheet.Colors -> ColorSheet(vm) { sheet = null }
+                Sheet.Colors -> TextColorSheet(vm) { sheet = null }
                 is Sheet.BlockActions -> BlockActionsSheet(vm, pageId, current.blockId,
-                    onTransform = { sheet = Sheet.Transform(current.blockId) },
+                    onTransform = { sheet = Sheet.Transform(listOf(current.blockId)) },
+                    onColors = { sheet = Sheet.BlockColors(listOf(current.blockId)) },
                     onDone = { sheet = null })
-                is Sheet.Emoji -> EmojiGrid(
-                    showRemove = current.calloutBlockId == null,
-                    onPick = { e ->
+                is Sheet.BlockColors -> BlockColorSheet(vm) { field, value ->
+                    vm.setBlocksColor(pageId, current.ids, field, value); sheet = null
+                }
+                is Sheet.Icon -> IconPickerSheet(
+                    vm = vm, allowRemove = current.calloutBlockId == null,
+                    onPick = { v ->
                         val cid = current.calloutBlockId
-                        if (cid == null) vm.updatePage(pageId) { it.copy(icon = e) }
-                        else vm.setBlock(pageId, cid) { it.copy(emoji = e.ifEmpty { "💡" }) }
+                        if (cid == null) vm.updatePage(pageId) { it.copy(icon = v) }
+                        else vm.setBlock(pageId, cid) { it.copy(emoji = v.ifEmpty { "i:lightbulb" }) }
                         sheet = null
                     },
                 )
-                Sheet.Cover -> CoverPicker(page.cover) { c ->
-                    vm.updatePage(pageId) { it.copy(cover = c) }
+                Sheet.Cover -> CoverPickerSheet(vm, page) { cover, url ->
+                    vm.updatePage(pageId) { it.copy(cover = cover, coverUrl = url, coverY = 50) }
                     sheet = null
                 }
                 Sheet.Highlights -> HighlightsSheet(vm, pageId,
@@ -461,8 +454,7 @@ fun PageScreen(vm: AppViewModel, pageId: String) {
                         val idx = visible.indexOfFirst { it.id == blockId }
                         if (idx >= 0) scope.launch { listState.animateScrollToItem(idx + 1) }
                     },
-                    onClearAll = { vm.clearAllHighlights(pageId); sheet = null },
-                )
+                    onClearAll = { vm.clearAllHighlights(pageId); sheet = null })
             }
             Spacer(Modifier.height(24.dp))
         }
@@ -474,65 +466,72 @@ fun PageScreen(vm: AppViewModel, pageId: String) {
 @Composable
 private fun PageHeader(
     vm: AppViewModel,
-    page: com.pauta.app.model.Page,
+    page: Page,
     marker: Boolean,
+    font: androidx.compose.ui.text.font.FontFamily,
     onIcon: () -> Unit,
     onCover: () -> Unit,
     onTitleEnter: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    val hasCover = page.cover >= 0 || !page.coverUrl.isNullOrEmpty()
     Column(Modifier.fillMaxWidth()) {
-        if (page.cover >= 0) {
+        if (hasCover) {
+            val url = page.coverUrl.orEmpty()
+            val solid = parseHex(url.ifEmpty { null })
+            val align = BiasAlignment(0f, (page.coverY.coerceIn(0, 100) - 50) / 50f)
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(140.dp)
-                    .background(parseHex(page.coverUrl)?.let { SolidColor(it) } ?: COVERS[page.cover % COVERS.size])
-                    .clickable(enabled = !marker, onClick = onCover),
-            )
+                    .height(150.dp)
+                    .clickable(enabled = !marker, onClick = onCover)
+                    .then(
+                        if (solid != null) Modifier.background(solid)
+                        else if (url.isEmpty()) Modifier.background(COVERS[maxOf(page.cover, 0) % COVERS.size])
+                        else Modifier.background(cs.surfaceContainer),
+                    ),
+            ) {
+                if (url.startsWith("http")) {
+                    AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, alignment = align, modifier = Modifier.fillMaxSize())
+                } else if (url.startsWith("data:")) {
+                    val bmp = remember(url) { Images.fromDataUrl(url) }
+                    if (bmp != null) Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = align)
+                }
+            }
         }
-        Column(Modifier.padding(horizontal = 16.dp)) {
+        Column(Modifier.padding(horizontal = 18.dp)) {
             if (page.icon.isNotEmpty()) {
-                Text(
-                    displayIcon(page.icon), fontSize = 52.sp,
-                    modifier = Modifier
-                        .offset(y = if (page.cover >= 0) (-30).dp else 12.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(enabled = !marker, onClick = onIcon),
-                )
+                Box(
+                    Modifier
+                        .offset(y = if (hasCover) (-30).dp else 12.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (hasCover) cs.background else Color.Transparent)
+                        .clickable(enabled = !marker, onClick = onIcon)
+                        .padding(4.dp),
+                ) { IconView(page.icon, 60.dp) }
             } else Spacer(Modifier.height(16.dp))
-            if (!marker && (page.icon.isEmpty() || page.cover < 0)) {
+            if (!marker && (page.icon.isEmpty() || !hasCover)) {
                 Row {
                     if (page.icon.isEmpty()) TextButton(onClick = onIcon) {
-                        Icon(Icons.Filled.EmojiEmotions, null, Modifier.size(18.dp), tint = cs.onSurfaceVariant)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Ícone", color = cs.onSurfaceVariant)
+                        Icon(Icons.Filled.AddReaction, null, Modifier.size(18.dp), tint = cs.onSurfaceVariant)
+                        Spacer(Modifier.width(6.dp)); Text("Ícone", color = cs.onSurfaceVariant)
                     }
-                    if (page.cover < 0) TextButton(onClick = onCover) {
+                    if (!hasCover) TextButton(onClick = onCover) {
                         Icon(Icons.Filled.Image, null, Modifier.size(18.dp), tint = cs.onSurfaceVariant)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Capa", color = cs.onSurfaceVariant)
+                        Spacer(Modifier.width(6.dp)); Text("Capa", color = cs.onSurfaceVariant)
                     }
                 }
             }
-            val titleStyle = TextStyle(
-                fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.Bold,
-                color = cs.onBackground,
-                fontFamily = PAGE_FONTS.getOrNull(page.font)?.second ?: PAGE_FONTS[0].second,
-            )
-            val titleMod = Modifier
-                .fillMaxWidth()
-                .padding(top = if (page.icon.isNotEmpty() && page.cover >= 0) 0.dp else 8.dp, bottom = 10.dp)
+            val titleStyle = TextStyle(fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.Bold, color = cs.onBackground, fontFamily = font)
+            val titleMod = Modifier.fillMaxWidth().padding(top = if (page.icon.isNotEmpty() && hasCover) 0.dp else 8.dp, bottom = 10.dp)
             if (marker) {
                 Text(pageTitle(page), style = titleStyle, modifier = titleMod)
             } else {
                 BasicTextField(
                     value = page.title,
                     onValueChange = { v ->
-                        if (v.contains('\n')) {
-                            vm.updatePage(page.id) { it.copy(title = v.replace("\n", "")) }
-                            onTitleEnter()
-                        } else vm.updatePage(page.id) { it.copy(title = v) }
+                        if (v.contains('\n')) { vm.updatePage(page.id) { it.copy(title = v.replace("\n", "")) }; onTitleEnter() }
+                        else vm.updatePage(page.id) { it.copy(title = v) }
                     },
                     textStyle = titleStyle,
                     cursorBrush = SolidColor(cs.primary),
@@ -551,14 +550,9 @@ private fun PageHeader(
 }
 
 @Composable
-private fun MarkerBar(vm: AppViewModel, pageId: String) {
+private fun MarkerBar(vm: AppViewModel) {
     val cs = MaterialTheme.colorScheme
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .background(cs.surfaceContainer)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-    ) {
+    Column(Modifier.fillMaxWidth().background(cs.surfaceContainer).padding(horizontal = 12.dp, vertical = 8.dp)) {
         Text(
             if (vm.eraser) "Borracha: passe o dedo sobre o que quer desmarcar"
             else "Passe o dedo sobre o texto para marcar • toque numa marcação para apagar",
@@ -568,28 +562,18 @@ private fun MarkerBar(vm: AppViewModel, pageId: String) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Row(
                 Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
             ) {
                 HIGHLIGHTS.forEachIndexed { i, (name, color) ->
-                    val selected = !vm.eraser && vm.markerColor == i
-                    Box(
-                        Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(color)
-                            .border(if (selected) 3.dp else 1.dp, if (selected) cs.onBackground else cs.outline, CircleShape)
-                            .clickable { vm.chooseMarker(i) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (selected) Icon(Icons.Filled.Check, name, tint = Color(0xFF37352F), modifier = Modifier.size(18.dp))
-                    }
+                    Swatch(color, selected = !vm.eraser && vm.markerHex.isEmpty() && vm.markerColor == i, desc = name) { vm.chooseMarker(i) }
+                }
+                vm.palette.forEach { hex ->
+                    val c = parseHex(hex) ?: return@forEach
+                    Swatch(c, selected = !vm.eraser && vm.markerHex == hex, desc = hex) { vm.chooseMarkerHex(hex) }
                 }
                 FilterChip(
-                    selected = vm.eraser,
-                    onClick = { vm.eraser = !vm.eraser },
-                    label = { Text("Borracha") },
-                    leadingIcon = { Icon(Icons.Filled.CleaningServices, null, Modifier.size(18.dp)) },
+                    selected = vm.eraser, onClick = { vm.eraser = !vm.eraser },
+                    label = { Text("Borracha") }, leadingIcon = { Icon(Icons.Filled.CleaningServices, null, Modifier.size(18.dp)) },
                 )
             }
             Spacer(Modifier.width(8.dp))
@@ -599,31 +583,63 @@ private fun MarkerBar(vm: AppViewModel, pageId: String) {
 }
 
 @Composable
+fun Swatch(color: Color, selected: Boolean, desc: String, size: Int = 34, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Box(
+        Modifier
+            .size(size.dp)
+            .clip(CircleShape)
+            .background(color)
+            .border(if (selected) 3.dp else 1.dp, if (selected) cs.onBackground else cs.outline, CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { if (selected) Icon(Icons.Filled.Check, desc, tint = Color(0xFF37352F), modifier = Modifier.size(18.dp)) }
+}
+
+@Composable
+private fun SelectionBar(vm: AppViewModel, pageId: String, ids: List<String>, onColors: () -> Unit, onTransform: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().background(cs.surfaceContainer)) {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("${ids.size} bloco(s) selecionado(s)", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            TextButton(onClick = { vm.clearSelection() }) { Text("Fechar") }
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 2.dp)) {
+            TB(Icons.Filled.Delete, "Excluir") { vm.deleteBlocks(pageId, ids) }
+            TB(Icons.Filled.ContentCopy, "Duplicar") { vm.duplicateBlocks(pageId, ids) }
+            TB(Icons.Filled.Palette, "Cor e fundo", onClick = onColors)
+            TB(Icons.Filled.TextFields, "Transformar em", onClick = onTransform)
+            TB(Icons.Filled.FormatIndentIncrease, "Recuar") { vm.indentBlocks(pageId, ids, 1) }
+            TB(Icons.Filled.FormatIndentDecrease, "Avançar") { vm.indentBlocks(pageId, ids, -1) }
+            TB(Icons.Filled.ArrowUpward, "Mover para cima") { vm.moveSelected(pageId, -1) }
+            TB(Icons.Filled.ArrowDownward, "Mover para baixo") { vm.moveSelected(pageId, 1) }
+            TB(Icons.Filled.SelectAll, "Selecionar todos") {
+                vm.clearSelection(); vm.pages[pageId]?.blocks?.forEach { vm.selected.add(it.id) }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SlashMenu(query: String, onPick: (SlashOption) -> Unit) {
     val cs = MaterialTheme.colorScheme
     val q = normalizeSearch(query)
-    val opts = SLASH_OPTIONS.filter {
-        q.isEmpty() || normalizeSearch(it.label).contains(q) || it.keywords.split(' ').any { k -> k.startsWith(q) }
-    }
+    val opts = SLASH_OPTIONS.filter { q.isEmpty() || normalizeSearch(it.label).contains(q) || it.keywords.split(' ').any { k -> k.startsWith(q) } }
     Surface(
         Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(12.dp),
-        color = cs.surfaceContainerLow,
-        shadowElevation = 6.dp,
-        border = BorderStroke(1.dp, cs.outline),
+        shape = RoundedCornerShape(12.dp), color = cs.surfaceContainerLow, shadowElevation = 6.dp, border = BorderStroke(1.dp, cs.outline),
     ) {
         Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
-            Text("Blocos básicos", fontSize = 12.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
+            Text("Blocos", fontSize = 12.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
             if (opts.isEmpty()) Text("Nenhum resultado", Modifier.padding(14.dp), color = cs.onSurfaceVariant)
             opts.forEach { opt ->
                 Row(
                     Modifier.fillMaxWidth().clickable { onPick(opt) }.padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(
-                        Modifier.size(36.dp).clip(RoundedCornerShape(6.dp)).border(1.dp, cs.outline, RoundedCornerShape(6.dp)),
-                        contentAlignment = Alignment.Center,
-                    ) { Icon(iconFor(opt.type), null, Modifier.size(20.dp)) }
+                    Box(Modifier.size(36.dp).clip(RoundedCornerShape(6.dp)).border(1.dp, cs.outline, RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
+                        Icon(iconFor(opt.type), null, Modifier.size(20.dp))
+                    }
                     Spacer(Modifier.width(12.dp))
                     Text(opt.label, fontSize = 15.sp)
                 }
@@ -635,6 +651,7 @@ private fun SlashMenu(query: String, onPick: (SlashOption) -> Unit) {
 @Composable
 private fun EditorToolbar(
     vm: AppViewModel,
+    pageId: String,
     onInsert: () -> Unit,
     onTransform: () -> Unit,
     onColors: () -> Unit,
@@ -643,41 +660,40 @@ private fun EditorToolbar(
 ) {
     val cs = MaterialTheme.colorScheme
     val e = vm.editing ?: return
+    val markerCss = parseHex(vm.markerHex.ifEmpty { null }) ?: highlightColor(vm.markerColor, false)
     Row(
-        Modifier
-            .fillMaxWidth()
-            .background(cs.surfaceContainer)
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 4.dp, vertical = 2.dp),
+        Modifier.fillMaxWidth().background(cs.surfaceContainer).horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TB(Icons.Filled.Add, "Inserir", onInsert)
-        TB(Icons.Filled.TextFields, "Transformar em", onTransform)
+        TB(Icons.Filled.Add, "Inserir", onClick = onInsert)
+        TB(Icons.AutoMirrored.Filled.Undo, "Desfazer", enabled = vm.canUndo(pageId)) { vm.undo(pageId) }
+        TB(Icons.AutoMirrored.Filled.Redo, "Refazer", enabled = vm.canRedo(pageId)) { vm.redo(pageId) }
+        TB(Icons.Filled.TextFields, "Transformar em", onClick = onTransform)
         TB(Icons.Filled.FormatBold, "Negrito") { vm.toggleMark(MarkType.BOLD) }
         TB(Icons.Filled.FormatItalic, "Itálico") { vm.toggleMark(MarkType.ITALIC) }
         TB(Icons.Filled.FormatUnderlined, "Sublinhado") { vm.toggleMark(MarkType.UNDERLINE) }
         TB(Icons.Filled.FormatStrikethrough, "Tachado") { vm.toggleMark(MarkType.STRIKE) }
         TB(Icons.Filled.Code, "Código") { vm.toggleMark(MarkType.CODE) }
-        TB(Icons.Filled.BorderColor, "Marcar seleção", tint = highlightColor(vm.markerColor, false)) {
-            vm.highlightSelection(vm.markerColor)
+        TB(Icons.Filled.Functions, "Equação") { vm.mathAtSelection() }
+        TB(Icons.Filled.BorderColor, "Marcar seleção", tint = markerCss) {
+            vm.paintSelection(MarkType.HIGHLIGHT, vm.markerColor, vm.markerHex.ifEmpty { null })
         }
-        TB(Icons.Filled.Palette, "Cores", onColors)
+        TB(Icons.Filled.Palette, "Cores", onClick = onColors)
+        TB(Icons.Filled.TableChart, "Tabela") { vm.insertTypeAfter(pageId, e.blockId, BlockType.TABLE) }
         TB(Icons.Filled.FormatIndentIncrease, "Recuar") { vm.indent(e.pageId, e.blockId, 1) }
         TB(Icons.Filled.FormatIndentDecrease, "Avançar") { vm.indent(e.pageId, e.blockId, -1) }
         TB(Icons.Filled.ArrowUpward, "Mover para cima") { vm.moveBlock(e.pageId, e.blockId, -1) }
         TB(Icons.Filled.ArrowDownward, "Mover para baixo") { vm.moveBlock(e.pageId, e.blockId, 1) }
-        TB(Icons.Filled.MoreHoriz, "Mais", onMore)
-        TB(Icons.Filled.KeyboardHide, "Fechar teclado", onHideKeyboard)
+        TB(Icons.Filled.MoreHoriz, "Mais", onClick = onMore)
+        TB(Icons.Filled.KeyboardHide, "Fechar teclado", onClick = onHideKeyboard)
     }
 }
 
 @Composable
-private fun TB(icon: ImageVector, desc: String, onClick: () -> Unit) = TB(icon, desc, Color.Unspecified, onClick)
-
-@Composable
-private fun TB(icon: ImageVector, desc: String, tint: Color, onClick: () -> Unit) {
-    IconButton(onClick = onClick) {
-        Icon(icon, desc, tint = if (tint == Color.Unspecified) MaterialTheme.colorScheme.onBackground else tint)
+private fun TB(icon: ImageVector, desc: String, tint: Color = Color.Unspecified, enabled: Boolean = true, onClick: () -> Unit) {
+    IconButton(onClick = onClick, enabled = enabled) {
+        val c = if (tint == Color.Unspecified) MaterialTheme.colorScheme.onBackground else tint
+        Icon(icon, desc, tint = if (enabled) c else c.copy(alpha = 0.3f))
     }
 }
 
@@ -686,10 +702,7 @@ private fun BlockTypeList(title: String, onPick: (SlashOption) -> Unit) {
     Text(title, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
     Column(Modifier.verticalScroll(rememberScrollState())) {
         SLASH_OPTIONS.forEach { opt ->
-            Row(
-                Modifier.fillMaxWidth().clickable { onPick(opt) }.padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            Row(Modifier.fillMaxWidth().clickable { onPick(opt) }.padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(iconFor(opt.type), null)
                 Spacer(Modifier.width(16.dp))
                 Text(opt.label, fontSize = 16.sp)
@@ -698,73 +711,27 @@ private fun BlockTypeList(title: String, onPick: (SlashOption) -> Unit) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ColorSheet(vm: AppViewModel, onDone: () -> Unit) {
-    val dark = LocalDark.current
-    val cs = MaterialTheme.colorScheme
-    Column(Modifier.padding(horizontal = 20.dp)) {
-        Text("Aplica no trecho selecionado (ou no bloco inteiro)", fontSize = 13.sp, color = cs.onSurfaceVariant)
-        Spacer(Modifier.height(12.dp))
-        Text("Cor do texto", fontWeight = FontWeight.SemiBold)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-            ColorChip("Padrão", cs.onBackground, null) { vm.colorSelection(null); onDone() }
-            TEXT_COLORS.forEachIndexed { i, (name, c) ->
-                ColorChip(name, c, null) { vm.colorSelection(i); onDone() }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Text("Marca-texto", fontWeight = FontWeight.SemiBold)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-            ColorChip("Nenhum", cs.onBackground, Color.Transparent) { vm.highlightSelection(null); onDone() }
-            HIGHLIGHTS.forEachIndexed { i, (name, _) ->
-                ColorChip(name, cs.onBackground, highlightColor(i, dark)) { vm.highlightSelection(i); onDone() }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ColorChip(name: String, textCol: Color, bg: Color?, onClick: () -> Unit) {
-    val cs = MaterialTheme.colorScheme
-    Row(
-        Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .border(1.dp, cs.outline, RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier.size(24.dp).clip(RoundedCornerShape(4.dp)).background(bg ?: Color.Transparent)
-                .border(1.dp, cs.outline, RoundedCornerShape(4.dp)),
-            contentAlignment = Alignment.Center,
-        ) { Text("A", color = textCol, fontWeight = FontWeight.Bold) }
-        Spacer(Modifier.width(8.dp))
-        Text(name, fontSize = 14.sp)
-    }
-}
-
-@Composable
-private fun BlockActionsSheet(vm: AppViewModel, pageId: String, blockId: String, onTransform: () -> Unit, onDone: () -> Unit) {
+private fun BlockActionsSheet(
+    vm: AppViewModel, pageId: String, blockId: String,
+    onTransform: () -> Unit, onColors: () -> Unit, onDone: () -> Unit,
+) {
     val b = vm.block(pageId, blockId)
-    if (b == null) {
-        Text("Bloco não encontrado", Modifier.padding(20.dp)); return
-    }
+    if (b == null) { Text("Bloco não encontrado", Modifier.padding(20.dp)); return }
     Column(Modifier.padding(horizontal = 12.dp)) {
         Text(b.type.label, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, modifier = Modifier.padding(8.dp))
-        if (b.type.hasText) SheetLine(Icons.Filled.TextFields, "Transformar em") { onTransform() }
-        if (b.type == BlockType.PAGE && b.pageId != null) SheetLine(Icons.Filled.Description, "Abrir página") {
-            onDone(); vm.openPage(b.pageId)
-        }
+        if (b.type != BlockType.PAGE && b.type != BlockType.DIVIDER) SheetLine(Icons.Filled.TextFields, "Transformar em") { onTransform() }
+        SheetLine(Icons.Filled.Palette, "Cor e fundo") { onColors() }
+        if (b.type == BlockType.PAGE && b.pageId != null) SheetLine(Icons.Filled.Description, "Abrir página") { onDone(); vm.openPage(b.pageId) }
+        if (b.type == BlockType.MATH) SheetLine(Icons.Filled.Functions, "Editar equação") { onDone(); vm.mathEdit = blockId to -1 }
+        SheetLine(Icons.Filled.CheckCircle, "Selecionar") { vm.toggleSelect(blockId); onDone() }
         if (b.type != BlockType.PAGE) SheetLine(Icons.Filled.ContentCopy, "Duplicar") { vm.duplicateBlock(pageId, blockId); onDone() }
         SheetLine(Icons.Filled.ArrowUpward, "Mover para cima") { vm.moveBlock(pageId, blockId, -1); onDone() }
         SheetLine(Icons.Filled.ArrowDownward, "Mover para baixo") { vm.moveBlock(pageId, blockId, 1); onDone() }
         SheetLine(Icons.Filled.FormatIndentIncrease, "Recuar") { vm.indent(pageId, blockId, 1); onDone() }
         SheetLine(Icons.Filled.FormatIndentDecrease, "Avançar") { vm.indent(pageId, blockId, -1); onDone() }
         if (b.type.hasText) SheetLine(Icons.Filled.Highlight, "Remover marcações do bloco") {
-            vm.setBlock(pageId, blockId) { it.copy(marks = it.marks.filter { m -> m.type != MarkType.HIGHLIGHT }) }
-            onDone()
+            vm.setBlock(pageId, blockId) { it.copy(marks = it.marks.filter { m -> m.type != MarkType.HIGHLIGHT }) }; onDone()
         }
         SheetLine(Icons.Filled.Delete, if (b.type == BlockType.PAGE) "Excluir (manda a página para a lixeira)" else "Excluir") {
             vm.deleteBlock(pageId, blockId); onDone()
@@ -773,7 +740,7 @@ private fun BlockActionsSheet(vm: AppViewModel, pageId: String, blockId: String,
 }
 
 @Composable
-private fun SheetLine(icon: ImageVector, text: String, onClick: () -> Unit) {
+fun SheetLine(icon: ImageVector, text: String, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -784,49 +751,6 @@ private fun SheetLine(icon: ImageVector, text: String, onClick: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun EmojiGrid(showRemove: Boolean, onPick: (String) -> Unit) {
-    Column(Modifier.padding(horizontal = 16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Escolha um ícone", fontWeight = FontWeight.SemiBold, fontSize = 18.sp, modifier = Modifier.weight(1f))
-            if (showRemove) TextButton(onClick = { onPick("") }) { Text("Remover") }
-        }
-        FlowRow(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
-            EMOJIS.forEach { e ->
-                Box(
-                    Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)).clickable { onPick(e) },
-                    contentAlignment = Alignment.Center,
-                ) { Text(e, fontSize = 26.sp) }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun CoverPicker(current: Int, onPick: (Int) -> Unit) {
-    val cs = MaterialTheme.colorScheme
-    Column(Modifier.padding(horizontal = 16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Capa", fontWeight = FontWeight.SemiBold, fontSize = 18.sp, modifier = Modifier.weight(1f))
-            if (current >= 0) TextButton(onClick = { onPick(-1) }) { Text("Remover capa") }
-        }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            COVERS.forEachIndexed { i, brush ->
-                Box(
-                    Modifier
-                        .size(width = 100.dp, height = 60.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(brush)
-                        .border(if (i == current) 3.dp else 0.dp, if (i == current) cs.primary else Color.Transparent, RoundedCornerShape(8.dp))
-                        .clickable { onPick(i) },
-                )
-            }
-        }
-    }
-}
-
 @Composable
 private fun HighlightsSheet(vm: AppViewModel, pageId: String, onGo: (String) -> Unit, onClearAll: () -> Unit) {
     val page = vm.pages[pageId] ?: return
@@ -834,7 +758,8 @@ private fun HighlightsSheet(vm: AppViewModel, pageId: String, onGo: (String) -> 
     val cs = MaterialTheme.colorScheme
     val items = page.blocks.flatMap { b ->
         b.marks.filter { it.type == MarkType.HIGHLIGHT }.sortedBy { it.start }.map { m ->
-            Triple(b.id, m.color, b.text.substring(m.start.coerceIn(0, b.text.length), m.end.coerceIn(0, b.text.length)))
+            val c = parseHex(m.hex)?.let { if (dark) it.copy(alpha = 0.42f) else it } ?: highlightColor(m.color, dark)
+            Triple(b.id, c, b.text.substring(m.start.coerceIn(0, b.text.length), m.end.coerceIn(0, b.text.length)).replace(OBJ.toString(), "∑"))
         }
     }
     Column(Modifier.padding(horizontal = 16.dp)) {
@@ -842,24 +767,17 @@ private fun HighlightsSheet(vm: AppViewModel, pageId: String, onGo: (String) -> 
             Text("Marcações (${items.size})", fontWeight = FontWeight.SemiBold, fontSize = 18.sp, modifier = Modifier.weight(1f))
             if (items.isNotEmpty()) TextButton(onClick = onClearAll) { Text("Limpar todas") }
         }
-        if (items.isEmpty()) {
-            Text(
-                "Nenhuma marcação nesta página. Toque no marca-texto no topo e passe o dedo sobre o texto.",
-                color = cs.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp),
-            )
-        }
+        if (items.isEmpty()) Text(
+            "Nenhuma marcação nesta página. Toque no marca-texto no topo e passe o dedo sobre o texto.",
+            color = cs.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp),
+        )
         Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
             items.forEach { (blockId, color, snippet) ->
                 Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onGo(blockId) }
-                        .padding(8.dp),
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(8.dp)).clickable { onGo(blockId) }.padding(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(Modifier.width(5.dp).height(36.dp).clip(RoundedCornerShape(3.dp)).background(highlightColor(color, dark)))
+                    Box(Modifier.width(5.dp).height(36.dp).clip(RoundedCornerShape(3.dp)).background(color))
                     Spacer(Modifier.width(10.dp))
                     Text(snippet, maxLines = 3, overflow = TextOverflow.Ellipsis, fontSize = 15.sp)
                 }

@@ -281,3 +281,23 @@ body.dragging, body.dragging * { cursor: grabbing !important; user-select: none 
 #toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: #37352f; color: #fff; padding: 9px 15px; border-radius: 8px; font-size: 14px; z-index: 70; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: rgba(128,128,128,.3); border-radius: 5px; border: 2px solid transparent; background-clip: content-box; }
+
+/* desfazer / refazer */
+.tbtn.icon { padding: 0 7px; }
+.tbtn.off { opacity: .35; }
+
+/* tabelas */
+.t-TABLE { margin: 6px 0; }
+.tbl-wrap { flex: 1; min-width: 0; position: relative; padding-bottom: 22px; }
+.tbl-scroll { overflow-x: auto; display: flex; align-items: stretch; }
+.tbl { border-collapse: collapse; min-width: 60%; }
+.tbl td { border: 1px solid var(--line); padding: 0; min-width: 120px; vertical-align: top; }
+.tbl.hdr tr:first-child td { background: var(--side); font-weight: 600; }
+.cell { padding: 6px 9px; outline: none; min-height: 34px; white-space: pre-wrap; word-break: break-word; }
+.cell:focus { box-shadow: inset 0 0 0 2px var(--accent); }
+.tbl-add { color: var(--faint); border-radius: 5px; display: grid; place-items: center; opacity: 0; transition: opacity .15s; }
+.tbl-wrap:hover .tbl-add { opacity: 1; }
+.tbl-add:hover { background: var(--hover); color: var(--text); }
+.tbl-add.col { width: 22px; margin-left: 4px; }
+.tbl-add.row { position: absolute; left: 0; bottom: 0; height: 20px; width: min(100%, 360px); }
+.marker-mode .tbl-add { display: none; }
